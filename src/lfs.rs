@@ -63,6 +63,13 @@ fn lfs_json(status: StatusCode, body: Value) -> Response {
         header::CONTENT_TYPE,
         header::HeaderValue::from_static(LFS_MEDIA),
     );
+    // Batch responses deliberately carry the caller's own Authorization back in
+    // the action header (old clients have no other way to authenticate object
+    // requests), so such a body must never be cached by a proxy or the browser.
+    resp.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
     resp
 }
 
