@@ -216,7 +216,7 @@ echo otp > otp.txt; git add otp.txt; git commit -qm "otp session push"
 git push -q "http://ogit:$SESS@127.0.0.1:$OGIT_PORT/git/secret.git" main 2>"$TMP/push-otp.log" || { cat "$TMP/push-otp.log"; echo "FAIL - otp session push"; exit 1; }
 check "git push with OTP session token" test -f otp.txt
 # FE serves the OTP login UI
-check "FE has OTP login modal" grep -q "One-time code" <(curl -sf "$OGIT_URL/git/")
+check "FE has 6-slot OTP modal" grep -q "otp-slot" <(curl -sf "$OGIT_URL/git/")
 # restart with static token disabled: static dies, session survives
 kill "$OGIT_PID"; sleep 0.5
 OSTORE_URL="$OSTORE_URL" OSTORE_TOKEN="$SCOPED" OGIT_TOKEN="$OGIT_TOKEN" \

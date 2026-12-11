@@ -3,185 +3,217 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>ogit — git over ostore</title>
-<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230071E3' stroke-width='2'><circle cx='6' cy='6' r='3'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='8' r='3'/><path d='M6 9v6M18 11c0 5-6 4-9 5'/></svg>">
+<title>ogit · Git 托管（基于 ostore）</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%23171C26'/><stop offset='1' stop-color='%230B0E14'/></linearGradient></defs><rect width='128' height='128' rx='28' fill='url(%23g)'/><path d='M42 53v24' stroke='%23E8ECF3' stroke-width='7' stroke-linecap='round'/><path d='M42 88C64 88 64 42 77 42' stroke='%23E8ECF3' stroke-width='7' fill='none' stroke-linecap='round'/><circle cx='42' cy='42' r='11' fill='%23E8ECF3'/><circle cx='42' cy='88' r='11' fill='%23E8ECF3'/><circle cx='88' cy='42' r='11' fill='%23FBBF24'/></svg>">
 <style>
 :root{
-  --bg:#F5F5F7; --card:#FFFFFF; --card-border:rgba(0,0,0,.08);
-  --ink:#1D1D1F; --ink2:#6E6E73; --ink3:#AEAEB2;
-  --accent:#0071E3; --accent-hover:#0077ED; --accent-soft:rgba(0,113,227,.08);
-  --success:#248A3D; --success-bg:rgba(52,199,89,.14);
-  --warning:#B25000; --warning-bg:rgba(255,149,0,.14);
-  --danger:#D70015; --danger-bg:rgba(255,59,48,.10);
-  --radius-sm:8px; --radius-md:14px; --radius-lg:20px; --radius-pill:980px;
+  /* Unified Design Taste — Light (ClipVault lineage), ogit tokens */
+  --bg:#F5F5F7; --card:#FFFFFF; --hover:#EEF0F4;
+  --border:rgba(15,23,42,.10); --border-strong:rgba(15,23,42,.18); --hairline:rgba(15,23,42,.07);
+  --ink:#1D1D1F; --ink2:#6E6E73; --ink3:#8E8E93;
+  --accent:#0071E3; --accent-hover:#0077ED; --accent-soft:rgba(0,113,227,.08); --accent-ring:rgba(0,113,227,.18);
+  --honey:#C47A2C; --honey-soft:rgba(196,122,44,.12);
+  --ok:#2E7D32; --ok-soft:rgba(46,125,50,.12);
+  --warn:#C47A2C; --warn-soft:rgba(196,122,44,.12);
+  --danger:#C62828; --danger-bg:rgba(198,40,40,.08); --danger-soft:rgba(198,40,40,.10);
+  --info:#1565C0; --info-soft:rgba(21,101,192,.10);
+  --radius-sm:8px; --radius-md:12px; --radius-card:16px; --radius-lg:20px; --radius-pill:980px;
   --control-h:32px;
-  --shadow-md:0 4px 16px rgba(0,0,0,.05); --shadow-lg:0 12px 36px rgba(0,0,0,.08);
-  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
-  --font-mono:ui-monospace,"SF Mono",Menlo,Monaco,Consolas,monospace;
+  --shadow-card:0 1px 2px rgba(15,23,42,.04);
+  --shadow-pop:0 18px 48px rgba(15,23,42,.18),0 3px 10px rgba(15,23,42,.08);
+  --ease-spring:cubic-bezier(.16,1,.3,1);
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:var(--font-sans);background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+body{font-family:var(--font-sans);background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 button,.btn,input,select,textarea{font-family:inherit}
 button,.btn{-webkit-appearance:none;appearance:none;touch-action:manipulation;cursor:pointer}
+.btn{transition:transform .12s var(--ease-spring),background-color .15s,color .15s,border-color .15s,box-shadow .15s}
+.btn:active{transform:scale(.97)}
 a{color:var(--accent);text-decoration:none}
 a:hover{text-decoration:underline}
+a:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:6px}
+.mono,.fsize,.repo-meta,.sha-chip,.clone-input,.codeview,.diff,.stat-num{font-variant-numeric:tabular-nums}
 
-/* header */
-.topbar{position:sticky;top:0;z-index:40;background:rgba(245,245,247,.82);backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--card-border)}
+/* header — frosted material */
+.topbar{position:sticky;top:0;z-index:40;background:rgba(245,245,247,.72);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);border-bottom:1px solid var(--border)}
 .topbar-in{max-width:1080px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.logo{display:flex;align-items:center;gap:9px;color:var(--ink);font-weight:700;font-size:19px;letter-spacing:-.02em}
+.logo{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:18px;letter-spacing:-.02em}
 .logo:hover{text-decoration:none}
-.logo svg{flex:none}
-.logo .tag{font-weight:400;font-size:12px;color:var(--ink2);margin-left:2px}
+.logo svg{flex:none;display:block}
+.logo .tag{font-weight:400;font-size:12px;color:var(--ink2);margin-left:2px;letter-spacing:0}
 .topbar .spacer{flex:1}
-.search-input{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:rgba(255,255,255,.7);padding:0 14px;width:200px;font-size:13px;color:var(--ink);outline:none}
-.search-input:focus{border-color:var(--accent);background:#fff}
-.btn{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;color:var(--ink);padding:0 16px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;transition:background .15s,color .15s,border-color .15s}
-.btn:hover{background:rgba(0,0,0,.03)}
+.search-input{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:rgba(255,255,255,.7);padding:0 14px;width:200px;font-size:13px;color:var(--ink);outline:none;transition:border-color .15s,background-color .15s,box-shadow .15s}
+.search-input:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-ring)}
+.btn{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;color:var(--ink);padding:0 16px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.btn:hover{background:var(--hover)}
 .btn.primary{background:var(--accent);border-color:transparent;color:#fff}
 .btn.primary:hover{background:var(--accent-hover)}
-.btn.danger{background:#fff;color:var(--danger);border-color:rgba(255,59,48,.35)}
+.btn.danger{background:#fff;color:var(--danger);border-color:rgba(198,40,40,.35)}
 .btn.danger:hover{background:var(--danger-bg)}
 .btn.small{height:26px;padding:0 11px;font-size:12px}
 .btn:disabled{opacity:.5;cursor:default}
-.btn.authed{color:var(--success);border-color:rgba(52,199,89,.4)}
+.btn.authed{color:var(--ok);border-color:rgba(46,125,50,.35);background:var(--ok-soft)}
+.status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
 
-/* layout */
-.wrap{max-width:1080px;width:100%;margin:0 auto;padding:22px 20px 60px;flex:1}
-.card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md)}
-.muted{color:var(--ink2)} .small{font-size:12px} .tiny{font-size:11px}
-.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;letter-spacing:.01em}
-.pill.public{background:var(--success-bg);color:var(--success)}
-.pill.private{background:var(--warning-bg);color:var(--warning)}
-.pill.branch{background:var(--accent-soft);color:var(--accent);font-family:var(--font-mono);font-weight:500}
+/* layout — 8pt rhythm */
+.wrap{max-width:1080px;width:100%;margin:0 auto;padding:24px 20px 64px;flex:1}
+.card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-card);box-shadow:var(--shadow-card)}
+.muted{color:var(--ink2)} .small{font-size:12.5px} .tiny{font-size:11.5px}
+.pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;letter-spacing:.01em}
+.pill .status-dot{width:6px;height:6px}
+.pill.public{background:var(--ok-soft);color:var(--ok)}
+.pill.private{background:var(--warn-soft);color:var(--warn)}
+.pill.branch{background:var(--info-soft);color:var(--info);font-family:var(--font-mono);font-weight:500}
 .spacer{flex:1}
 .rowline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 
 /* repo list */
-.repo-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid rgba(0,0,0,.05)}
+.repo-row{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
 .repo-row:last-child{border-bottom:none}
-.repo-row:hover{background:rgba(0,0,0,.015)}
+.repo-row:hover{background:var(--hover)}
 .repo-ico{width:38px;height:38px;flex:none;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;color:var(--accent)}
-.repo-name{font-size:16px;font-weight:600}
+.repo-name{font-size:16px;font-weight:600;letter-spacing:-.01em}
 .repo-desc{font-size:13px;color:var(--ink2);margin-top:1px}
-.repo-meta{margin-left:auto;text-align:right;font-size:12px;color:var(--ink3);flex:none}
-.icon-btn{width:28px;height:28px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink2);display:inline-flex;align-items:center;justify-content:center;flex:none}
-.icon-btn:hover{background:rgba(0,0,0,.05);color:var(--ink)}
+.repo-meta{margin-left:auto;text-align:right;font-size:12.5px;color:var(--ink3);flex:none;line-height:1.5}
+.icon-btn{width:28px;height:28px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink2);display:inline-flex;align-items:center;justify-content:center;flex:none;transition:transform .12s var(--ease-spring),background-color .15s,color .15s}
+.icon-btn:hover{background:rgba(15,23,42,.06);color:var(--ink)}
+.icon-btn:active{transform:scale(.94)}
 
 /* repo header */
-.repo-head{margin-bottom:14px}
-.repo-title{font-size:24px;font-weight:700;letter-spacing:-.02em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.repo-head{margin-bottom:12px}
+.repo-title{font-size:22px;font-weight:700;letter-spacing:-.025em;display:flex;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.25}
 .clone-box{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
-.clone-input{flex:1;min-width:280px;height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;padding:0 16px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink)}
-.tabs{display:flex;gap:4px;margin-top:16px;border-bottom:1px solid var(--card-border)}
-.tab{height:36px;padding:0 16px;border:none;background:none;font-size:14px;font-weight:500;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px}
+.clone-input{flex:1;min-width:280px;height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;padding:0 16px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink)}
+.tabs{display:flex;gap:4px;margin-top:16px;border-bottom:1px solid var(--border)}
+.tab{height:36px;padding:0 16px;border:none;background:none;font-size:14px;font-weight:500;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s,border-color .15s}
 .tab:hover{color:var(--ink)}
-.tab.active{color:var(--ink);border-bottom-color:var(--accent)}
+.tab.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
 
-/* file table */
-.commit-bar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-md);padding:10px 16px;margin-bottom:12px;font-size:13px}
+/* file table — fixed layout, no jitter */
+.commit-bar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 16px;margin-bottom:12px;font-size:13px}
 .avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#0071E3,#42A5F5);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:none}
 .mono{font-family:var(--font-mono);font-size:12px}
-table.files{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-md)}
-table.files td{padding:9px 16px;border-bottom:1px solid rgba(0,0,0,.05);font-size:14px;vertical-align:middle}
+table.files{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-card)}
+table.files td{padding:8px 16px;border-bottom:1px solid var(--hairline);font-size:13.5px;vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 table.files tr:last-child td{border-bottom:none}
-table.files tr.data:hover td{background:rgba(0,0,0,.02)}
+table.files tr.data:hover td{background:var(--hover)}
 .fname a{color:var(--ink);font-weight:500}
 .fname a:hover{color:var(--accent);text-decoration:none}
 .fsize{text-align:right;color:var(--ink3);font-size:12px;width:110px}
-.ficon{width:20px;text-align:center;color:var(--ink3)}
+.ficon{width:54px;text-align:center;color:var(--ink3);padding-left:16px;padding-right:4px}
 .crumb{font-size:14px;margin:4px 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-select.branchsel{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;padding:0 12px;font-size:13px;font-family:var(--font-mono);max-width:240px}
+select.branchsel{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;padding:0 12px;font-size:13px;font-family:var(--font-mono);max-width:240px}
+select.branchsel:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 
 /* README / markdown-lite */
 .readme{margin-top:16px;padding:26px 30px}
-.readme h1{font-size:24px;border-bottom:1px solid rgba(0,0,0,.08);padding-bottom:10px;margin:6px 0 14px}
-.readme h2{font-size:19px;border-bottom:1px solid rgba(0,0,0,.08);padding-bottom:6px;margin:22px 0 10px}
+.readme h1{font-size:24px;letter-spacing:-.02em;border-bottom:1px solid var(--hairline);padding-bottom:10px;margin:6px 0 14px}
+.readme h2{font-size:19px;letter-spacing:-.015em;border-bottom:1px solid var(--hairline);padding-bottom:6px;margin:22px 0 10px}
 .readme h3{font-size:15px;margin:18px 0 8px}
 .readme h4{font-size:14px;margin:14px 0 6px}
 .readme p{font-size:14px;line-height:1.65;margin:10px 0}
 .readme ul,.readme ol{margin:10px 0 10px 24px;font-size:14px;line-height:1.65}
-.readme blockquote{border-left:3px solid var(--accent);background:var(--accent-soft);padding:8px 14px;margin:12px 0;border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:14px}
-.readme code{font-family:var(--font-mono);font-size:12px;background:rgba(0,0,0,.06);border-radius:5px;padding:1px 5px}
+.readme blockquote{border-left:3px solid var(--honey);background:var(--honey-soft);padding:8px 14px;margin:12px 0;border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:14px}
+.readme code{font-family:var(--font-mono);font-size:12px;background:rgba(15,23,42,.06);border-radius:5px;padding:1px 5px}
 .readme pre{background:#1D1D1F;color:#F5F5F7;border-radius:var(--radius-md);padding:16px 18px;overflow-x:auto;margin:12px 0}
 .readme pre code{background:none;color:inherit;padding:0;font-size:12.5px;line-height:1.55}
-.readme hr{border:none;border-top:1px solid rgba(0,0,0,.1);margin:20px 0}
+.readme hr{border:none;border-top:1px solid var(--border);margin:20px 0}
 .readme img{max-width:100%;border-radius:var(--radius-sm)}
 .readme table{border-collapse:collapse;margin:12px 0;font-size:13px}
-.readme th,.readme td{border:1px solid rgba(0,0,0,.1);padding:6px 12px}
+.readme th,.readme td{border:1px solid var(--border);padding:6px 12px}
 
 /* blob */
-.blob-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid rgba(0,0,0,.06);font-size:13px;flex-wrap:wrap}
+.blob-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--hairline);font-size:13px;flex-wrap:wrap}
 .codeview{overflow-x:auto;font-family:var(--font-mono);font-size:12.5px;line-height:1.6}
 .codeview table{border-collapse:collapse;width:100%}
 .codeview td{padding:0 12px;vertical-align:top;white-space:pre}
-.codeview td.ln{text-align:right;color:var(--ink3);user-select:none;width:52px;background:rgba(0,0,0,.025);border-right:1px solid rgba(0,0,0,.05)}
+.codeview td.ln{text-align:right;color:var(--ink3);user-select:none;width:52px;background:rgba(15,23,42,.025);border-right:1px solid var(--hairline)}
 .codeview tr:hover td{background:rgba(0,113,227,.045)}
 
 /* commits */
-.commit-row{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid rgba(0,0,0,.05)}
+.commit-row{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
 .commit-row:last-child{border-bottom:none}
-.commit-row:hover{background:rgba(0,0,0,.015)}
+.commit-row:hover{background:var(--hover)}
 .commit-subj{font-weight:600;font-size:15px;color:var(--ink)}
 .commit-subj:hover{color:var(--accent);text-decoration:none}
-.sha-chip{font-family:var(--font-mono);font-size:11.5px;background:rgba(0,0,0,.05);border-radius:6px;padding:3px 8px;color:var(--ink2);cursor:pointer;border:1px solid transparent}
-.sha-chip:hover{color:var(--accent);border-color:var(--accent-soft)}
+.sha-chip{font-family:var(--font-mono);font-size:11.5px;background:rgba(15,23,42,.05);border-radius:6px;padding:3px 8px;color:var(--ink2);cursor:pointer;border:1px solid transparent;transition:transform .12s var(--ease-spring),color .15s,border-color .15s}
+.sha-chip:hover{color:var(--accent);border-color:var(--accent-ring)}
+.sha-chip:active{transform:scale(.96)}
 
 /* diff */
 .diff{font-family:var(--font-mono);font-size:12px;line-height:1.55;overflow-x:auto}
-.diff .ln-add{background:rgba(52,199,89,.12)}
-.diff .ln-del{background:rgba(255,59,48,.10)}
-.diff .ln-hunk{background:var(--accent-soft);color:var(--accent)}
+.diff .ln-add{background:rgba(46,125,50,.10)}
+.diff .ln-del{background:rgba(198,40,40,.08)}
+.diff .ln-hunk{background:var(--info-soft);color:var(--info)}
 .diff .ln-meta{color:var(--ink3)}
 .diff td{padding:0 12px;white-space:pre;vertical-align:top}
-.diff td.ln{text-align:right;color:var(--ink3);user-select:none;width:48px;background:rgba(0,0,0,.025)}
-.patch-box{border:1px solid var(--card-border);border-radius:var(--radius-md);overflow:hidden;background:#fff}
-.patch-head{background:rgba(0,0,0,.03);padding:9px 16px;font-size:12.5px;border-bottom:1px solid rgba(0,0,0,.05)}
+.diff td.ln{text-align:right;color:var(--ink3);user-select:none;width:48px;background:rgba(15,23,42,.025)}
+.patch-box{border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden;background:#fff}
+.patch-head{background:rgba(15,23,42,.03);padding:9px 16px;font-size:12.5px;border-bottom:1px solid var(--hairline)}
 
-/* modals */
-.overlay{position:fixed;inset:0;background:rgba(0,0,0,.32);backdrop-filter:blur(3px);z-index:80;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;overflow-y:auto}
-.modal{background:#fff;border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);width:100%;max-width:520px;padding:26px 28px}
-.modal h2{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:4px}
-.modal .sub{font-size:13px;color:var(--ink2);margin-bottom:18px}
+/* modals — centered sheet, materialize animation (opacity/transform only) */
+.overlay{position:fixed;inset:0;background:rgba(15,23,42,.32);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);z-index:80;display:flex;align-items:center;justify-content:center;padding:20px;overflow-y:auto}
+.modal{background:#fff;border-radius:var(--radius-lg);box-shadow:var(--shadow-pop);width:100%;max-width:560px;max-height:calc(100vh - 48px);overflow-y:auto;padding:26px 28px;animation:sheet-in .3s var(--ease-spring)}
+@keyframes sheet-in{from{opacity:0;transform:scale(.96) translateY(8px)}to{opacity:1;transform:none}}
+.modal h2{font-size:20px;font-weight:700;letter-spacing:-.02em;margin-bottom:4px}
+.modal .sub{font-size:13px;line-height:1.55;color:var(--ink2);margin-bottom:18px}
 .field{margin-bottom:14px}
 .field label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
-.field .hint{font-size:12px;color:var(--ink3);margin-top:5px;font-weight:400}
-.inp,textarea.inp{width:100%;border:1px solid var(--card-border);border-radius:10px;padding:9px 12px;font-size:14px;color:var(--ink);background:#fff;outline:none}
-.inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+.field .hint{font-size:12px;color:var(--ink3);margin-top:5px;font-weight:400;line-height:1.5}
+.inp,textarea.inp{width:100%;border:1px solid var(--border);border-radius:10px;padding:9px 12px;font-size:14px;color:var(--ink);background:#fff;outline:none;transition:border-color .15s,box-shadow .15s}
+.inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 select.inp{height:38px}
-.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
-.dropzone{border:2px dashed rgba(0,0,0,.18);border-radius:var(--radius-md);padding:22px;text-align:center;color:var(--ink2);font-size:13px;cursor:pointer;transition:border-color .15s,background .15s}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px;flex-wrap:wrap}
+.dropzone{border:2px dashed var(--border-strong);border-radius:var(--radius-md);padding:22px;text-align:center;color:var(--ink2);font-size:13px;cursor:pointer;transition:border-color .15s,background-color .15s,color .15s}
 .dropzone:hover,.dropzone.drag{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
-.up-file{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 2px;border-bottom:1px solid rgba(0,0,0,.05)}
+.up-file{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 2px;border-bottom:1px solid var(--hairline)}
 .chk{display:flex;align-items:center;gap:9px;font-size:14px;cursor:pointer}
 .chk input{width:17px;height:17px;accent-color:var(--accent)}
 
+/* OTP — 6 slots, transparent overlay input (oterm pattern, light adaptation) */
+.otp-wrap{position:relative;margin:6px 0 4px}
+.otp-boxes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px}
+.otp-slot{position:relative;width:100%;min-width:0;height:52px;display:flex;align-items:center;justify-content:center;background:#fff;border:1.5px solid rgba(15,23,42,.22);border-radius:10px;font-family:var(--font-mono);font-size:24px;font-weight:600;color:var(--ink);user-select:none;transition:border-color .14s,box-shadow .14s,background-color .14s,opacity .14s}
+.otp-slot.active{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
+.otp-slot.active::after{content:"";position:absolute;width:2px;height:24px;border-radius:1px;background:var(--accent);animation:otp-caret 1s steps(1,end) infinite}
+.otp-slot.filled{border-color:rgba(0,113,227,.5);background:var(--accent-soft)}
+.otp-boxes.verifying .otp-slot{border-color:var(--accent);opacity:.62}
+.otp-boxes.error .otp-slot{border-color:var(--danger);box-shadow:0 0 0 2px rgba(198,40,40,.18)}
+.otp-boxes.error{animation:otp-shake .38s cubic-bezier(.36,.07,.19,.97) both}
+@keyframes otp-caret{0%,100%{opacity:1}50%{opacity:0}}
+@keyframes otp-shake{10%,90%{transform:translateX(-1px)}20%,80%{transform:translateX(2px)}30%,50%,70%{transform:translateX(-4px)}40%,60%{transform:translateX(4px)}}
+.otp-input{position:absolute;inset:0;width:100%;height:100%;opacity:0;border:none;background:transparent;color:transparent;caret-color:transparent;cursor:text;font-size:16px}
+.otp-input:focus{outline:none}
+.otp-input:focus-visible{outline:none}
+
 /* settings */
 .set-card{padding:22px 24px;margin-bottom:16px}
-.set-card h3{font-size:16px;margin-bottom:4px}
-.set-card .sub{font-size:13px;color:var(--ink2);margin-bottom:16px}
-.danger-zone{border-color:rgba(255,59,48,.3)}
+.set-card h3{font-size:16px;letter-spacing:-.01em;margin-bottom:4px}
+.set-card .sub{font-size:13px;color:var(--ink2);margin-bottom:16px;line-height:1.55}
+.danger-zone{border-color:rgba(198,40,40,.3)}
 .danger-zone h3{color:var(--danger)}
 
 /* empty / loading / error */
 .empty{padding:56px 24px;text-align:center;color:var(--ink2)}
 .empty .big{font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px}
-.skel{height:70px;border-bottom:1px solid rgba(0,0,0,.05);background:linear-gradient(90deg,transparent,rgba(0,0,0,.03),transparent);background-size:200% 100%;animation:shim 1.4s infinite}
+.skel{height:66px;border-bottom:1px solid var(--hairline);background:linear-gradient(90deg,transparent,rgba(15,23,42,.03),transparent);background-size:200% 100%;animation:shim 1.4s infinite}
 @keyframes shim{0%{background-position:200% 0}100%{background-position:-200% 0}}
-.banner{border-radius:var(--radius-md);padding:13px 18px;font-size:13.5px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.banner.err{background:var(--danger-bg);color:var(--danger);border:1px solid rgba(255,59,48,.3)}
-.banner.info{background:var(--accent-soft);color:var(--ink);border:1px solid var(--accent-soft)}
-.banner.warn{background:var(--warning-bg);color:var(--warning);border:1px solid rgba(255,149,0,.35)}
+.banner{border-radius:var(--radius-md);padding:13px 18px;font-size:13.5px;line-height:1.55;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.banner.err{background:var(--danger-bg);color:var(--danger);border:1px solid rgba(198,40,40,.3)}
+.banner.info{background:var(--accent-soft);color:var(--ink);border:1px solid rgba(0,113,227,.18)}
+.banner.warn{background:var(--warn-soft);color:#7A4A14;border:1px solid rgba(196,122,44,.35)}
 
 /* toast */
 #toasts{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:120;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
-.toast{background:#1D1D1F;color:#fff;border-radius:var(--radius-pill);padding:10px 20px;font-size:13.5px;box-shadow:var(--shadow-lg);opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;max-width:88vw}
+.toast{background:#1D1D1F;color:#fff;border-radius:var(--radius-pill);padding:10px 20px;font-size:13.5px;box-shadow:var(--shadow-pop);opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s var(--ease-spring);max-width:88vw}
 .toast.show{opacity:1;transform:none}
 .toast.err{background:var(--danger)}
 
 footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
-.spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(0,0,0,.15);border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(15,23,42,.15);border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
 @keyframes sp{to{transform:rotate(360deg)}}
 
 @media (max-width:640px){
@@ -190,6 +222,15 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
   .readme{padding:20px 18px}
   .wrap{padding:16px 12px 50px}
   .topbar-in{padding:10px 12px}
+  .otp-slot{height:46px;font-size:20px;border-radius:8px}
+  .otp-slot.active::after{height:20px}
+}
+@media (prefers-reduced-motion: reduce){
+  *,*::before,*::after{animation-duration:.01ms !important;animation-iteration-count:1 !important;transition-duration:.01ms !important}
+}
+@media (prefers-reduced-transparency: reduce){
+  .topbar{background:#F5F5F7;backdrop-filter:none;-webkit-backdrop-filter:none}
+  .overlay{background:rgba(15,23,42,.45);backdrop-filter:none;-webkit-backdrop-filter:none}
 }
 </style>
 </head>
@@ -197,18 +238,18 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
 <header class="topbar">
   <div class="topbar-in">
     <a class="logo" href="#" data-nav="home">
-      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0071E3" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11c0 5-6 4-9 5"/></svg>
-      ogit<span class="tag">git over ostore</span>
+      <svg width="28" height="28" viewBox="0 0 128 128" role="img" aria-label="ogit"><defs><linearGradient id="ogbg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#171C26"/><stop offset="1" stop-color="#0B0E14"/></linearGradient><radialGradient id="ogglow" cx="1" cy="0" r="1"><stop offset="0" stop-color="#F59E0B" stop-opacity=".22"/><stop offset=".55" stop-color="#F59E0B" stop-opacity="0"/></radialGradient></defs><rect width="128" height="128" rx="28" fill="url(#ogbg)"/><rect width="128" height="128" rx="28" fill="url(#ogglow)"/><path d="M42 53v24" stroke="#E8ECF3" stroke-width="7" stroke-linecap="round"/><path d="M42 88C64 88 64 42 77 42" stroke="#E8ECF3" stroke-width="7" fill="none" stroke-linecap="round"/><circle cx="42" cy="42" r="11" fill="#E8ECF3"/><circle cx="42" cy="88" r="11" fill="#E8ECF3"/><circle cx="88" cy="42" r="11" fill="#FBBF24"/></svg>
+      ogit<span class="tag">Git 托管 · 基于 ostore</span>
     </a>
     <div class="spacer"></div>
-    <input class="search-input" id="search" type="search" placeholder="Search repositories…" autocomplete="off">
-    <button class="btn" id="token-btn" title="OTP login"></button>
-    <button class="btn" id="import-btn">Import</button>
-    <button class="btn primary" id="new-btn">New repository</button>
+    <input class="search-input" id="search" type="search" placeholder="搜索仓库…" autocomplete="off">
+    <button class="btn" id="token-btn" title="OTP 登录"></button>
+    <button class="btn" id="import-btn">导入镜像</button>
+    <button class="btn primary" id="new-btn">新建仓库</button>
   </div>
 </header>
 <div class="wrap" id="app"></div>
-<footer>ogit · bare repositories stored as ostore objects · <span id="foot-ver"></span></footer>
+<footer>ogit · 仓库以 ostore 对象形式存储 · <span id="foot-ver"></span></footer>
 <div id="toasts"></div>
 <div id="modal-root"></div>
 
@@ -241,6 +282,36 @@ function toast(msg, isErr){
   requestAnimationFrame(()=>t.classList.add("show"));
   setTimeout(()=>{ t.classList.remove("show"); setTimeout(()=>t.remove(), 250); }, 3400);
 }
+function errText(err){
+  const code = err && err.code, st = err && err.status;
+  const map = {
+    INVALID_OTP: "验证码无效或已使用，请重新输入当前码。",
+    RATE_LIMITED: "尝试过于频繁，已暂时限流，请稍后再试。",
+    REPO_EXISTS: "仓库已存在。",
+    NOT_FOUND: "未找到资源（仓库或路径不存在）。",
+    UNAUTHORIZED: "需要登录后才能执行此操作。",
+    FORBIDDEN: "没有权限执行此操作。",
+    BAD_PATH: "路径不合法。",
+    INVALID_REF: "分支或引用不合法。",
+    NOT_A_FILE: "该路径不是文件。",
+    IS_A_DIR: "该路径是目录。",
+    NO_CHANGES: "没有可提交的变更。",
+    NO_FILES: "没有选择文件。",
+    INVALID_MESSAGE: "提交说明不合法。",
+    INVALID_AUTHOR: "作者姓名或邮箱不合法。",
+    INVALID_URL: "远端 URL 不合法（仅支持 http/https 且不能内嵌凭据）。",
+    PRIVATE_HOST: "已拦截来自私网/回环地址的导入请求。",
+    IMPORT_FAILED: "镜像克隆失败。",
+    INVALID_VISIBILITY: "可见性只能是公开或私有。",
+    INVALID_NAME: "仓库名称不合法。",
+  };
+  if (code && map[code]) return map[code];
+  if (st === 401) return map.UNAUTHORIZED;
+  if (st === 404) return map.NOT_FOUND;
+  if (st === 409) return "状态冲突（可能已存在，或没有变更）。";
+  if (st === 429) return map.RATE_LIMITED;
+  return (err && err.message) ? err.message : "请求失败，请重试。";
+}
 function fmtSize(n){
   if (n == null) return "—";
   if (n < 1024) return n + " B";
@@ -251,12 +322,12 @@ function fmtSize(n){
 function ago(iso){
   if (!iso) return "";
   const s = (Date.now() - new Date(iso).getTime())/1000;
-  if (s < 60) return "just now";
-  if (s < 3600) return Math.floor(s/60) + "m ago";
-  if (s < 86400) return Math.floor(s/3600) + "h ago";
-  if (s < 2592000) return Math.floor(s/86400) + "d ago";
-  if (s < 31536000) return Math.floor(s/2592000) + "mo ago";
-  return Math.floor(s/31536000) + "y ago";
+  if (s < 60) return "刚刚";
+  if (s < 3600) return Math.floor(s/60) + " 分钟前";
+  if (s < 86400) return Math.floor(s/3600) + " 小时前";
+  if (s < 2592000) return Math.floor(s/86400) + " 天前";
+  if (s < 31536000) return Math.floor(s/2592000) + " 个月前";
+  return Math.floor(s/31536000) + " 年前";
 }
 function fmtDate(iso){
   if (!iso) return "";
@@ -293,16 +364,16 @@ function renderTokenBtn(){
   const lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor"/></svg>';
   if (state.authed && state.authVia === "otp-session"){
     b.classList.add("authed");
-    b.innerHTML = lockSvg + " OTP session";
-    b.title = "OTP session active" + (state.authExpires ? " · expires " + fmtDate(state.authExpires) : "") + " — click to manage";
+    b.innerHTML = '<span class="status-dot"></span> 已登录 · OTP';
+    b.title = "OTP 会话有效" + (state.authExpires ? "，到期 " + fmtDate(state.authExpires) : "") + " — 点击管理会话";
   } else if (state.authed){
     b.classList.add("authed");
-    b.innerHTML = lockSvg + " Static token";
-    b.title = "Authenticated with the legacy static token — click to switch to OTP login";
+    b.innerHTML = '<span class="status-dot"></span> 已登录 · 静态令牌（旧）';
+    b.title = "当前使用遗留静态令牌 — 点击改用 OTP 登录";
   } else {
     b.classList.remove("authed");
-    b.innerHTML = lockSvg + " OTP login";
-    b.title = "Log in with your Authenticator one-time code";
+    b.innerHTML = lockSvg + " OTP 登录";
+    b.title = "使用 Authenticator 一次性码登录";
   }
 }
 function navigate(url){
@@ -437,9 +508,9 @@ function skeleton(rows){
 }
 function errorBanner(err, retryFn){
   const locked = err.status === 401;
-  return '<div class="banner ' + (locked ? "warn" : "err") + '"><span>' + esc(err.message || "Request failed") + "</span>" +
-    (locked ? '<button class="btn small" onclick="openTokenModal()">OTP login</button>' : "") +
-    (retryFn ? '<button class="btn small" onclick="window.__retry && window.__retry()">Retry</button>' : "") +
+  return '<div class="banner ' + (locked ? "warn" : "err") + '"><span>' + esc(errText(err)) + "</span>" +
+    (locked ? '<button class="btn small" onclick="openTokenModal()">OTP 登录</button>' : "") +
+    (retryFn ? '<button class="btn small" onclick="window.__retry && window.__retry()">重试</button>' : "") +
     "</div>";
 }
 function bindNav(rootEl){
@@ -458,7 +529,7 @@ async function renderList(){
     data = await api("/repos");
   } catch(e){
     window.__retry = ()=>render();
-    app.innerHTML = errorBanner(e, true) + '<div class="card"><div class="empty"><div class="big">Could not load repositories</div><div>Check the server is reachable, then retry.</div></div></div>';
+    app.innerHTML = errorBanner(e, true) + '<div class="card"><div class="empty"><div class="big">无法加载仓库列表</div><div>请检查服务是否可达，然后重试。</div></div></div>';
     return;
   }
   state.repos = data.repos;
@@ -468,32 +539,32 @@ async function renderList(){
   const list = (data.repos||[]).filter(r => !q || r.name.toLowerCase().includes(q) || (r.description||"").toLowerCase().includes(q));
   let html = "";
   if (!state.authed){
-    html += '<div class="banner info"><span>Public repositories are shown. <button class="btn small" onclick="openTokenModal()">OTP login</button> to see private repos and enable push / upload.</span></div>';
+    html += '<div class="banner info"><span>当前显示公开仓库。<button class="btn small" onclick="openTokenModal()">OTP 登录</button> 后可见私有仓库，并可推送与上传。</span></div>';
   }
   if (list.length === 0){
-    html += '<div class="card"><div class="empty"><div class="big">' + (q ? "No repositories match your search" : "No repositories yet") + '</div>' +
-      '<div>' + (state.authed ? 'Create one, import a mirror, or push an existing repo with <span class="mono">git push</span>.' : 'Public repositories will appear here.') + "</div>" +
-      (state.authed ? '<div style="margin-top:16px"><button class="btn primary" onclick="openCreateModal()">New repository</button></div>' : "") +
+    html += '<div class="card"><div class="empty"><div class="big">' + (q ? "没有匹配的仓库" : "暂无仓库") + '</div>' +
+      '<div>' + (state.authed ? '新建一个、导入镜像，或用 <span class="mono">git push</span> 推已有仓库进来。' : '公开仓库将出现在这里。') + "</div>" +
+      (state.authed ? '<div style="margin-top:16px"><button class="btn primary" onclick="openCreateModal()">新建仓库</button></div>' : "") +
       "</div></div>";
   } else {
     html += '<div class="card">' + list.map(r => `
       <div class="repo-row">
-        <div class="repo-ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4a2 2 0 0 1 2-2h12v20l-3-1.5L12 22l-3-1.5L6 22H4z"/></svg></div>
+        <div class="repo-ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="8" r="2.6"/><path d="M6 8.6v6.8M18 10.6c0 5-6 3.8-9.4 4.8"/></svg></div>
         <div style="min-width:0">
-          <div class="rowline"><a class="repo-name" href="${repoUrl(r.name)}" data-nav>${esc(r.name)}</a><span class="pill ${esc(r.visibility)}">${esc(r.visibility)}</span></div>
-          <div class="repo-desc">${esc(r.description || "No description")}</div>
+          <div class="rowline"><a class="repo-name" href="${repoUrl(r.name)}" data-nav>${esc(r.name)}</a><span class="pill ${esc(r.visibility)}"><span class="status-dot"></span>${r.visibility === "public" ? "公开" : "私有"}</span></div>
+          <div class="repo-desc">${esc(r.description || "暂无简介")}</div>
         </div>
         <div class="repo-meta">
-          <div>${fmtSize(r.size_bytes)} · updated ${esc(ago(r.updated_at))}</div>
+          <div>${fmtSize(r.size_bytes)} · 更新于 ${esc(ago(r.updated_at))}</div>
           <div class="tiny" title="${esc(fmtDate(r.updated_at))}">${esc(fmtDate(r.created_at))}</div>
         </div>
-        <button class="icon-btn" title="Copy clone URL" data-copy="${esc(cloneUrl(r.name))}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+        <button class="icon-btn" title="复制克隆地址" data-copy="${esc(cloneUrl(r.name))}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
       </div>`).join("") + "</div>";
   }
   app.innerHTML = html;
   bindNav(app);
   app.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click", ()=>{
-    navigator.clipboard.writeText(b.getAttribute("data-copy")).then(()=>toast("Clone URL copied")).catch(()=>toast("Copy failed", true));
+    navigator.clipboard.writeText(b.getAttribute("data-copy")).then(()=>toast("克隆地址已复制")).catch(()=>toast("复制失败", true));
   }));
 }
 
@@ -501,22 +572,22 @@ function repoHeader(detail, tab){
   const name = detail.name;
   let html = `<div class="repo-head">
     <div class="rowline">
-      <span class="repo-ico" style="width:34px;height:34px"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4a2 2 0 0 1 2-2h12v20l-3-1.5L12 22l-3-1.5L6 22H4z"/></svg></span>
+      <span class="repo-ico" style="width:34px;height:34px"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="6" cy="6" r="2.6"/><circle cx="6" cy="18" r="2.6"/><circle cx="18" cy="8" r="2.6"/><path d="M6 8.6v6.8M18 10.6c0 5-6 3.8-9.4 4.8"/></svg></span>
       <span class="repo-title"><a href="${repoUrl(name)}" data-nav>${esc(name)}</a></span>
-      <span class="pill ${esc(detail.visibility)}">${esc(detail.visibility)}</span>
+      <span class="pill ${esc(detail.visibility)}"><span class="status-dot"></span>${detail.visibility === "public" ? "公开" : "私有"}</span>
       <div class="spacer"></div>
-      ${state.authed ? `<button class="btn" id="upload-open">Upload files</button>` : ""}
+      ${state.authed ? `<button class="btn" id="upload-open">上传文件</button>` : ""}
     </div>
     ${detail.description ? `<div class="muted" style="margin-top:8px;font-size:14px">${esc(detail.description)}</div>` : ""}
     <div class="clone-box">
       <input class="clone-input" id="clone-url" readonly value="${esc(cloneUrl(name))}" onclick="this.select()">
-      <button class="btn small" id="clone-copy">Copy</button>
-      <label class="chk small muted"><input type="checkbox" id="clone-creds"> with token (private push/clone)</label>
+      <button class="btn small" id="clone-copy">复制</button>
+      <label class="chk small muted"><input type="checkbox" id="clone-creds"> 含令牌（私有克隆/推送用）</label>
     </div>
     <div class="tabs">
-      <button class="tab ${tab==="code"||tab==="blob"?"active":""}" data-tab="code">Code</button>
-      <button class="tab ${tab==="commits"||tab==="commit"?"active":""}" data-tab="commits">Commits</button>
-      <button class="tab ${tab==="settings"?"active":""}" data-tab="settings">Settings</button>
+      <button class="tab ${tab==="code"||tab==="blob"?"active":""}" data-tab="code">代码</button>
+      <button class="tab ${tab==="commits"||tab==="commit"?"active":""}" data-tab="commits">提交记录</button>
+      <button class="tab ${tab==="settings"?"active":""}" data-tab="settings">设置</button>
     </div>
   </div>`;
   return html;
@@ -529,7 +600,7 @@ function wireRepoHeader(detail, route){
     creds.addEventListener("change", ()=>{ input.value = cloneUrl(name, creds.checked); });
   }
   const copy = $("#clone-copy");
-  if (copy && input) copy.addEventListener("click", ()=>navigator.clipboard.writeText(input.value).then(()=>toast("Clone URL copied")).catch(()=>toast("Copy failed", true)));
+  if (copy && input) copy.addEventListener("click", ()=>navigator.clipboard.writeText(input.value).then(()=>toast("克隆地址已复制")).catch(()=>toast("复制失败", true)));
   app.querySelectorAll("[data-tab]").forEach(t=>{
     t.addEventListener("click", ()=>{
       const tab = t.getAttribute("data-tab");
@@ -548,8 +619,8 @@ function branchSelect(detail, current){
   const opts = [];
   const bs = detail.branches || [];
   const ts = detail.tags || [];
-  if (bs.length) opts.push("<optgroup label=\"Branches\">" + bs.map(b=>`<option value="${esc(b.name)}" ${b.name===current?"selected":""}>${esc(b.name)}</option>`).join("") + "</optgroup>");
-  if (ts.length) opts.push("<optgroup label=\"Tags\">" + ts.map(t=>`<option value="${esc(t.name)}" ${t.name===current?"selected":""}>${esc(t.name)}</option>`).join("") + "</optgroup>");
+  if (bs.length) opts.push("<optgroup label=\"分支\">" + bs.map(b=>`<option value="${esc(b.name)}" ${b.name===current?"selected":""}>${esc(b.name)}</option>`).join("") + "</optgroup>");
+  if (ts.length) opts.push("<optgroup label=\"标签\">" + ts.map(t=>`<option value="${esc(t.name)}" ${t.name===current?"selected":""}>${esc(t.name)}</option>`).join("") + "</optgroup>");
   if (!opts.length) opts.push(`<option value="${esc(current||"HEAD")}">${esc(current||"HEAD")}</option>`);
   return `<select class="branchsel" id="branchsel">${opts.join("")}</select>`;
 }
@@ -592,15 +663,15 @@ async function renderCode(route){
         }).join("") : ""}
     </span>
     <div class="spacer"></div>
-    <span class="muted small">${(tree.entries||[]).length} item${(tree.entries||[]).length===1?"":"s"}</span>
+    <span class="muted small stat-num">${(tree.entries||[]).length} 项</span>
   </div>`;
   if (head && !path){
     html += `<div class="commit-bar">${avatar(head.author)}
-      <a href="${repoUrl(detail.name,"commit/"+head.sha)}" data-nav style="font-weight:600;color:var(--ink)">${esc(head.subject)}</a>
+      <a href="${repoUrl(detail.name,"commit/"+head.sha)}" data-nav style="font-weight:600;color:var(--ink)">${esc(head.subject || "（无提交说明）")}</a>
       <span class="muted small">${esc(head.author)} · ${esc(ago(head.date))}</span>
       <div class="spacer"></div>
-      <span class="sha-chip" data-sha="${esc(head.sha)}" title="Copy full SHA">${esc(head.short)}</span>
-      <a class="small" href="${repoUrl(detail.name,"commits")}" data-nav>history</a>
+      <span class="sha-chip" data-sha="${esc(head.sha)}" title="复制完整 SHA">${esc(head.short)}</span>
+      <a class="small" href="${repoUrl(detail.name,"commits")}" data-nav>提交历史</a>
     </div>`;
   }
   html += '<table class="files">';
@@ -616,7 +687,7 @@ async function renderCode(route){
     const url = e.type === "tree" ? treeUrl(detail.name, branch, e.path) : blobUrl(detail.name, branch, e.path);
     html += `<tr class="data"><td class="ficon">${fileIcon(e.name, e.type)}</td><td class="fname"><a href="${url}" data-nav>${esc(e.name)}${e.type==="tree"?"/":""}</a></td><td class="fsize">${e.type==="blob" ? fmtSize(e.size) : ""}</td></tr>`;
   }
-  if (!entries.length) html += '<tr><td colspan="3" class="muted" style="text-align:center;padding:26px">Empty directory</td></tr>';
+  if (!entries.length) html += '<tr><td colspan="3" class="muted" style="text-align:center;padding:26px">空目录</td></tr>';
   html += "</table>";
   app.innerHTML = html;
   bindNav(app);
@@ -657,7 +728,7 @@ function blobUrlForCurrent(detail, branch){
 }
 function wireShaChips(){
   app.querySelectorAll("[data-sha]").forEach(el=>{
-    el.addEventListener("click", ()=>navigator.clipboard.writeText(el.getAttribute("data-sha")).then(()=>toast("SHA copied")).catch(()=>toast("Copy failed", true)));
+    el.addEventListener("click", ()=>navigator.clipboard.writeText(el.getAttribute("data-sha")).then(()=>toast("完整 SHA 已复制")).catch(()=>toast("复制失败", true)));
   });
 }
 
@@ -691,19 +762,19 @@ async function renderBlob(route){
       }).join("")}
     </span>
     <div class="spacer"></div>
-    <a class="btn small" href="${treeUrl(detail.name, branch, parent)}" data-nav>← tree</a>
-    <button class="btn small" id="raw-dl">Raw ↓</button>
+    <a class="btn small" href="${treeUrl(detail.name, branch, parent)}" data-nav>← 返回目录</a>
+    <button class="btn small" id="raw-dl">下载原文 ↓</button>
   </div>`;
   html += '<div class="card" style="overflow:hidden">';
   const lines = typeof blob.content === "string" ? blob.content.split("\n") : [];
-  html += `<div class="blob-head"><span class="muted">${fmtSize(blob.size)}${lines.length ? " · " + lines.length + " lines" : ""}${blob.truncated ? " · truncated (preview capped)" : ""}</span><span class="pill branch">${esc(branch)}</span></div>`;
+  html += `<div class="blob-head"><span class="muted">${fmtSize(blob.size)}${lines.length ? " · " + lines.length + " 行" : ""}${blob.truncated ? " · 预览已截断（文件过大）" : ""}</span><span class="pill branch">${esc(branch)}</span></div>`;
   if (blob.binary){
-    html += `<div class="empty"><div class="big">Binary file</div><div>Preview is not available for binary content.</div><div style="margin-top:14px"><button class="btn primary" id="raw-dl2">Download raw file</button></div></div>`;
+    html += `<div class="empty"><div class="big">二进制文件</div><div>二进制内容无法预览。</div><div style="margin-top:14px"><button class="btn primary" id="raw-dl2">下载原文</button></div></div>`;
   } else {
     const cap = 2000;
     const shown = lines.slice(0, cap);
     html += '<div class="codeview"><table>' + shown.map((ln,i)=>`<tr><td class="ln">${i+1}</td><td>${esc(ln) || " "}</td></tr>`).join("") + "</table></div>";
-    if (lines.length > cap) html += `<div class="blob-head muted">Showing first ${cap} of ${lines.length} lines — use Raw to download.</div>`;
+    if (lines.length > cap) html += `<div class="blob-head muted">仅显示前 ${cap} 行（共 ${lines.length} 行）——点「下载原文」获取完整文件。</div>`;
   }
   html += "</div>";
   app.innerHTML = html;
@@ -715,14 +786,14 @@ async function renderBlob(route){
       const headers = {};
       if (token()) headers["Authorization"] = "Bearer " + token();
       const res = await fetch(API + "/repos/" + encodeURIComponent(detail.name) + "/raw?ref=" + encodeURIComponent(branch) + "&path=" + encodeURIComponent(path), {headers});
-      if (!res.ok) throw new Error("download failed (" + res.status + ")");
+      if (!res.ok) throw new Error("下载失败（" + res.status + "）");
       const blobObj = await res.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blobObj);
       a.download = path.split("/").pop();
       a.click();
       setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
-    } catch(e){ toast(e.message, true); }
+    } catch(e){ toast(errText(e), true); }
   };
   const b1 = $("#raw-dl"); if (b1) b1.addEventListener("click", dl);
   const b2 = $("#raw-dl2"); if (b2) b2.addEventListener("click", dl);
@@ -744,17 +815,17 @@ async function renderCommits(route){
     return;
   }
   let html = repoHeader(detail, "commits");
-  html += `<div class="rowline" style="margin-bottom:12px">${branchSelect(detail, branch)}<span class="muted small">${(data.commits||[]).length} commit${(data.commits||[]).length===1?"":"s"} shown</span></div>`;
+  html += `<div class="rowline" style="margin-bottom:12px">${branchSelect(detail, branch)}<span class="muted small">${(data.commits||[]).length} 条提交（仅显示最近的部分）</span></div>`;
   if ((data.commits||[]).length === 0){
-    html += '<div class="card"><div class="empty"><div class="big">No commits yet</div><div>Push with <span class="mono">git push</span> or upload files from the web UI.</div></div></div>';
+    html += '<div class="card"><div class="empty"><div class="big">暂无提交</div><div>用 <span class="mono">git push</span> 推送，或在网页上传文件后将在此出现。</div></div></div>';
   } else {
     html += '<div class="card">' + data.commits.map(c=>`
       <div class="commit-row">${avatar(c.author)}
         <div style="min-width:0;flex:1">
-          <a class="commit-subj" href="${repoUrl(detail.name,"commit/"+c.sha)}" data-nav>${esc(c.subject || "(no message)")}</a>
-          <div class="tiny muted" style="margin-top:2px">${esc(c.author)} committed ${esc(ago(c.date))} · ${esc(fmtDate(c.date))}</div>
+          <a class="commit-subj" href="${repoUrl(detail.name,"commit/"+c.sha)}" data-nav>${esc(c.subject || "（无提交说明）")}</a>
+          <div class="tiny muted" style="margin-top:2px">${esc(c.author)} 提交于 ${esc(ago(c.date))} · ${esc(fmtDate(c.date))}</div>
         </div>
-        <span class="sha-chip" data-sha="${esc(c.sha)}" title="Copy full SHA">${esc(c.short)}</span>
+        <span class="sha-chip" data-sha="${esc(c.sha)}" title="复制完整 SHA">${esc(c.short)}</span>
       </div>`).join("") + "</div>";
   }
   app.innerHTML = html;
@@ -781,17 +852,17 @@ async function renderCommit(route){
   }
   let html = repoHeader(detail, "commit");
   html += `<div class="card" style="padding:22px 24px;margin-bottom:14px">
-    <div style="font-size:19px;font-weight:700">${esc(c.subject || "(no message)")}</div>
+    <div style="font-size:19px;font-weight:700">${esc(c.subject || "（无提交说明）")}</div>
     ${c.body ? `<div class="muted" style="margin-top:8px;font-size:14px;white-space:pre-wrap">${esc(c.body)}</div>` : ""}
     <div class="rowline" style="margin-top:14px">${avatar(c.author)}<span class="small">${esc(c.author)} &lt;${esc(c.email)}&gt;</span><span class="muted small">${esc(fmtDate(c.date))} (${esc(ago(c.date))})</span>
     <div class="spacer"></div>
-    <span class="sha-chip" data-sha="${esc(c.sha)}" title="Copy full SHA">${esc(c.short)}</span></div>
-    ${(c.parents||[]).length ? `<div class="tiny muted" style="margin-top:8px">parent: ${(c.parents||[]).map(p=>`<a class="mono" href="${repoUrl(detail.name,"commit/"+p)}" data-nav>${esc(p.slice(0,10))}</a>`).join(" ")}</div>` : ""}
+    <span class="sha-chip" data-sha="${esc(c.sha)}" title="复制完整 SHA">${esc(c.short)}</span></div>
+    ${(c.parents||[]).length ? `<div class="tiny muted" style="margin-top:8px">父提交：${(c.parents||[]).map(p=>`<a class="mono" href="${repoUrl(detail.name,"commit/"+p)}" data-nav>${esc(p.slice(0,10))}</a>`).join(" ")}</div>` : ""}
   </div>`;
   const patchLines = (c.patch || "").split("\n");
   let patchHtml;
   if (!patchLines.length || (patchLines.length===1 && !patchLines[0])){
-    patchHtml = '<div class="empty"><div class="big">No diff</div><div>This commit has no file changes (or the diff is empty).</div></div>';
+    patchHtml = '<div class="empty"><div class="big">无变更差异</div><div>该提交没有文件变更（或差异为空）。</div></div>';
   } else {
     patchHtml = '<div class="diff"><table>' + patchLines.map(ln=>{
       let cls = "";
@@ -802,7 +873,7 @@ async function renderCommit(route){
       return `<tr class="${cls}"><td class="ln"></td><td>${esc(ln) || " "}</td></tr>`;
     }).join("") + "</table></div>";
   }
-  html += `<div class="patch-box"><div class="patch-head rowline"><span class="muted">${c.patch_truncated ? "Patch truncated at 1 MiB — clone the repo for the full diff." : "Changes"}</span></div>${patchHtml}</div>`;
+  html += `<div class="patch-box"><div class="patch-head rowline"><span class="muted">${c.patch_truncated ? "补丁已截断（1 MiB 上限）——克隆仓库查看完整差异" : "文件变更"}</span></div>${patchHtml}</div>`;
   if (c.stat && c.stat.trim()){
     html += `<div class="card" style="margin-top:14px;padding:16px 20px"><pre class="mono" style="white-space:pre-wrap;font-size:12px;margin:0">${esc(c.stat.trim())}</pre></div>`;
   }
@@ -820,72 +891,72 @@ async function renderSettings(route){
   let html = repoHeader(detail, "settings");
   const dis = state.authed ? "" : "disabled";
   html += `<div class="card set-card">
-    <h3>Repository</h3><div class="sub">Description and visibility. Changes save immediately with your token.</div>
-    <div class="field"><label>Description</label><input class="inp" id="set-desc" value="${esc(detail.description||"")}" ${dis} placeholder="What is this repository?"></div>
-    <div class="field"><label>Visibility</label>
+    <h3>仓库设置</h3><div class="sub">描述与可见性。保存后立即生效（需登录）。</div>
+    <div class="field"><label>描述</label><input class="inp" id="set-desc" value="${esc(detail.description||"")}" ${dis} placeholder="这个仓库是做什么的？"></div>
+    <div class="field"><label>可见性</label>
       <select class="inp" id="set-vis" ${dis}>
-        <option value="public" ${detail.visibility==="public"?"selected":""}>public — anyone can clone &amp; browse</option>
-        <option value="private" ${detail.visibility==="private"?"selected":""}>private — token required to read or push</option>
+        <option value="public" ${detail.visibility==="public"?"selected":""}>公开 —— 任何人可克隆与浏览</option>
+        <option value="private" ${detail.visibility==="private"?"selected":""}>私有 —— 需登录才能读取或推送</option>
       </select>
     </div>
-    <div class="rowline"><button class="btn primary" id="set-save" ${dis}>Save changes</button>
-    ${state.authed ? "" : '<span class="muted small">Enter your token to modify settings.</span>'}</div>
+    <div class="rowline"><button class="btn primary" id="set-save" ${dis}>保存更改</button>
+    ${state.authed ? "" : '<span class="muted small">登录后可修改设置。</span>'}</div>
   </div>
   <div class="card set-card">
-    <h3>Maintenance</h3><div class="sub">Run <span class="mono">git gc</span> (repack + prune) and sync the result back to ostore storage.</div>
-    <button class="btn" id="set-gc" ${dis}>Run gc now</button> <span class="muted small" id="gc-result"></span>
+    <h3>维护</h3><div class="sub">运行 <span class="mono">git gc</span>（重新打包 + 清理冗余），结果会同步回 ostore 存储。</div>
+    <button class="btn" id="set-gc" ${dis}>立即执行 GC</button> <span class="muted small" id="gc-result"></span>
   </div>
   <div class="card set-card danger-zone">
-    <h3>Rename repository</h3><div class="sub">Moves the bare repo and its metadata in ostore. Clone URLs change; local remotes need <span class="mono">git remote set-url</span>.</div>
-    <div class="rowline"><input class="inp" id="set-newname" style="max-width:320px" value="${esc(detail.name)}" ${dis}><button class="btn danger" id="set-rename" ${dis}>Rename</button></div>
+    <h3>重命名仓库</h3><div class="sub">在 ostore 中移动裸仓库与元数据。克隆地址会变化，本地 remote 需用 <span class="mono">git remote set-url</span> 更新。</div>
+    <div class="rowline"><input class="inp" id="set-newname" style="max-width:320px" value="${esc(detail.name)}" ${dis}><button class="btn danger" id="set-rename" ${dis}>重命名</button></div>
   </div>
   <div class="card set-card danger-zone">
-    <h3>Delete repository</h3><div class="sub">Permanently deletes the bare repo and metadata from ostore. This cannot be undone.</div>
-    <div class="rowline"><input class="inp" id="set-delname" style="max-width:320px" placeholder="Type <b>${esc(detail.name)}</b> to confirm" ${dis}><button class="btn danger" id="set-delete" ${dis}>Delete repository</button></div>
+    <h3>删除仓库</h3><div class="sub">永久删除 ostore 中的裸仓库与元数据，无法恢复。</div>
+    <div class="rowline"><input class="inp" id="set-delname" style="max-width:320px" placeholder="输入 <b>${esc(detail.name)}</b> 以确认删除" ${dis}><button class="btn danger" id="set-delete" ${dis}>删除仓库</button></div>
   </div>`;
   app.innerHTML = html;
   bindNav(app);
   wireRepoHeader(detail, route);
   const save = $("#set-save");
   if (save) save.addEventListener("click", async ()=>{
-    save.disabled = true; save.innerHTML = '<span class="spin"></span> Saving…';
+    save.disabled = true; save.innerHTML = '<span class="spin"></span> 保存中…';
     try {
       await api("/repos/" + encodeURIComponent(detail.name), {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({description: $("#set-desc").value, visibility: $("#set-vis").value})});
-      toast("Settings saved");
+      toast("设置已保存");
       render();
-    } catch(e){ toast(e.message, true); save.disabled = false; save.textContent = "Save changes"; }
+    } catch(e){ toast(errText(e), true); save.disabled = false; save.textContent = "保存更改"; }
   });
   const gc = $("#set-gc");
   if (gc) gc.addEventListener("click", async ()=>{
-    gc.disabled = true; gc.innerHTML = '<span class="spin"></span> Running gc…';
+    gc.disabled = true; gc.innerHTML = '<span class="spin"></span> 执行中…';
     try {
       const r = await api("/repos/" + encodeURIComponent(detail.name) + "/gc", {method:"POST"});
-      $("#gc-result").textContent = "gc done: " + fmtSize(r.bytes_before) + " → " + fmtSize(r.bytes_after);
-      toast("gc complete");
-    } catch(e){ toast(e.message, true); $("#gc-result").textContent = ""; }
-    gc.disabled = false; gc.textContent = "Run gc now";
+      $("#gc-result").textContent = "GC 完成：" + fmtSize(r.bytes_before) + " → " + fmtSize(r.bytes_after);
+      toast("GC 完成");
+    } catch(e){ toast(errText(e), true); $("#gc-result").textContent = ""; }
+    gc.disabled = false; gc.textContent = "立即执行 GC";
   });
   const ren = $("#set-rename");
   if (ren) ren.addEventListener("click", async ()=>{
     const nn = $("#set-newname").value.trim();
-    if (!nn || nn === detail.name){ toast("Enter a new name", true); return; }
-    ren.disabled = true; ren.innerHTML = '<span class="spin"></span> Renaming…';
+    if (!nn || nn === detail.name){ toast("请输入新名称", true); return; }
+    ren.disabled = true; ren.innerHTML = '<span class="spin"></span> 重命名中…';
     try {
       await api("/repos/" + encodeURIComponent(detail.name) + "/rename", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({new_name: nn})});
-      toast("Repository renamed");
+      toast("仓库已重命名");
       navigate(repoUrl(nn, "settings"));
-    } catch(e){ toast(e.message, true); ren.disabled = false; ren.textContent = "Rename"; }
+    } catch(e){ toast(errText(e), true); ren.disabled = false; ren.textContent = "重命名"; }
   });
   const del = $("#set-delete");
   if (del) del.addEventListener("click", async ()=>{
-    if ($("#set-delname").value.trim() !== detail.name){ toast("Type the repository name to confirm deletion", true); return; }
-    if (!confirm("Permanently delete repository " + detail.name + " from ostore storage?")) return;
-    del.disabled = true; del.innerHTML = '<span class="spin"></span> Deleting…';
+    if ($("#set-delname").value.trim() !== detail.name){ toast("请先输入仓库名确认删除", true); return; }
+    if (!confirm("确定要从 ostore 存储中永久删除仓库 " + detail.name + " 吗？")) return;
+    del.disabled = true; del.innerHTML = '<span class="spin"></span> 删除中…';
     try {
       await api("/repos/" + encodeURIComponent(detail.name), {method:"DELETE"});
-      toast("Repository deleted");
+      toast("仓库已删除");
       navigate(BASE + "/");
-    } catch(e){ toast(e.message, true); del.disabled = false; del.textContent = "Delete repository"; }
+    } catch(e){ toast(errText(e), true); del.disabled = false; del.textContent = "删除仓库"; }
   });
 }
 
@@ -901,147 +972,169 @@ function closeModal(){ $("#modal-root").innerHTML = ""; }
 
 function openTokenModal(){
   const already = state.authed;
-  openModal(`<h2>${already ? "Session" : "OTP login"}</h2>
+  openModal(`<h2>${already ? "当前会话" : "OTP 登录"}</h2>
     <div class="sub">${already
-      ? "You are authenticated. Your session token (or the ogit_sess cookie) authorizes this browser and works as the password for <span class=\"mono\">git clone/push</span>."
-      : "Enter the 6-digit code from your Authenticator app (issuer <b>ogit</b>). A successful login issues a <b>14-day session token</b> used by this browser and as the password for git operations. Each code can be used only once."}</div>
+      ? "你已登录。会话令牌同时授权本浏览器与 <span class=\"mono\">git 克隆/推送</span>；登出会立即撤销它。"
+      : "输入 Authenticator 中的 6 位一次性码（签发方 <b>ogit</b>）。成功后签发 <b>14 天会话令牌</b>，本浏览器与 git 推送共用；每个码只能使用一次。"}</div>
     <div id="tk-authed-box" style="display:${already ? "block" : "none"}">
-      <div class="banner info" style="margin-bottom:12px"><span>Authenticated via <b>${esc(state.authVia || "token")}</b>${state.authExpires ? " · expires " + esc(fmtDate(state.authExpires)) : ""}</span></div>
-      <div class="field"><label>Session token (for git)</label>
-        <div class="rowline"><input class="inp mono" id="tk-current" readonly style="flex:1" value="${esc(token() ? token().slice(0,10) + "…" : "(cookie session)")}">
-        <button class="btn small" id="tk-copy">Copy</button></div>
-        <div class="hint">Use as <span class="mono">https://ogit:&lt;token&gt;@&lt;host&gt;/git/&lt;repo&gt;.git</span> or paste into the clone box's "with token" toggle.</div></div>
-      <div class="modal-actions" style="margin-top:6px"><button class="btn danger" id="tk-logout">Log out (revoke session)</button><button class="btn primary" onclick="closeModal()">Done</button></div>
+      <div class="banner info" style="margin-bottom:12px"><span>已通过 <b>${esc(state.authVia === "otp-session" ? "OTP 会话" : "静态令牌")}</b> 登录${state.authExpires ? " · 到期 " + esc(fmtDate(state.authExpires)) : ""}</span></div>
+      <div class="field"><label>会话令牌（供 git 使用）</label>
+        <div class="rowline"><input class="inp mono" id="tk-current" readonly style="flex:1" value="${esc(token() ? token().slice(0,10) + "…" : "（Cookie 会话）")}">
+        <button class="btn small" id="tk-copy">复制</button></div>
+        <div class="hint">用作 <span class="mono">https://ogit:&lt;令牌&gt;@&lt;主机&gt;/git/&lt;仓库&gt;.git</span>，或打开仓库页克隆框的「含令牌」开关。</div></div>
+      <div class="modal-actions" style="margin-top:6px"><button class="btn danger" id="tk-logout">登出并撤销会话</button><button class="btn primary" onclick="closeModal()">完成</button></div>
     </div>
     <div id="tk-otp-box" style="display:${already ? "none" : "block"}">
-      <div class="field"><label>One-time code</label>
-        <input class="inp mono" id="tk-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456" style="font-size:22px;letter-spacing:.35em;text-align:center">
-        <div class="hint">6 digits from your authenticator app. Submits automatically.</div></div>
-      <div class="field" id="tk-status"></div>
-      <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="tk-login">Verify &amp; log in</button></div>
+      <div class="field"><label>一次性验证码</label>
+        <div class="otp-wrap">
+          <div class="otp-boxes" id="tk-otp-boxes"><div class="otp-slot"></div><div class="otp-slot"></div><div class="otp-slot"></div><div class="otp-slot"></div><div class="otp-slot"></div><div class="otp-slot"></div></div>
+          <input id="tk-otp" class="otp-input" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="one-time-code" aria-label="一次性验证码">
+        </div>
+        <div class="hint">输满 6 位（或粘贴）后自动验证。</div></div>
+      <div class="field" id="tk-status" style="margin-bottom:2px"></div>
+      <div class="modal-actions"><button class="btn" onclick="closeModal()">取消</button></div>
     </div>
     <details style="margin-top:16px">
-      <summary class="small muted" style="cursor:pointer">Legacy static token (break-glass only)</summary>
-      <div class="field" style="margin-top:10px"><label>Static token</label><input class="inp" id="tk-val" type="password" placeholder="legacy ogit token" autocomplete="off">
-      <div class="hint">Only if OTP enrollment is unavailable. Prefer OTP sessions; disable static tokens server-side once enrolled.</div></div>
-      <div class="modal-actions" style="margin-top:8px"><button class="btn" id="tk-clear">Remove saved token</button><button class="btn" id="tk-save">Save static token</button></div>
+      <summary class="small muted" style="cursor:pointer">遗留静态令牌（仅故障兜底）</summary>
+      <div class="field" style="margin-top:10px"><label>静态令牌</label><input class="inp" id="tk-val" type="password" placeholder="遗留 ogit 令牌" autocomplete="off">
+      <div class="hint">仅在 OTP 未录入时使用。常态请用 OTP 会话；确认 OTP 可用后可在服务端禁用静态令牌。</div></div>
+      <div class="modal-actions" style="margin-top:8px"><button class="btn" id="tk-clear">移除已保存令牌</button><button class="btn" id="tk-save">保存静态令牌</button></div>
     </details>`);
   const statusEl = $("#tk-status");
-  const doLogout = async ()=>{
+  const loBtn = $("#tk-logout");
+  if (loBtn) loBtn.addEventListener("click", async ()=>{
     try { await api("/auth/logout", {method:"POST"}); } catch(e){}
     localStorage.removeItem("ogit_token");
     state.authed = false; state.authVia = null; state.authExpires = null;
     renderTokenBtn();
-    toast("Logged out — session revoked");
+    toast("已登出，会话已撤销");
     closeModal(); render();
-  };
-  const loBtn = $("#tk-logout");
-  if (loBtn) loBtn.addEventListener("click", doLogout);
+  });
   const cpBtn = $("#tk-copy");
   if (cpBtn) cpBtn.addEventListener("click", ()=>{
     const t = token();
-    if (t) navigator.clipboard.writeText(t).then(()=>toast("Session token copied")).catch(()=>toast("Copy failed", true));
-    else toast("This browser uses the HttpOnly cookie session; use the clone box toggle instead", true);
+    if (t) navigator.clipboard.writeText(t).then(()=>toast("会话令牌已复制")).catch(()=>toast("复制失败", true));
+    else toast("浏览器当前用 Cookie 会话；请用仓库页克隆框的「含令牌」开关", true);
   });
-  const doOtpLogin = async ()=>{
-    const raw = $("#tk-otp").value.replace(/\s/g, "");
-    if (!/^\d{6}$/.test(raw)){ statusEl.innerHTML = '<span class="tiny" style="color:var(--danger)">Enter the 6-digit code</span>'; return; }
-    const btn = $("#tk-login"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Verifying…';
-    try {
-      const r = await api("/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({code: raw})});
-      if (r.token) localStorage.setItem("ogit_token", r.token);
-      state.authed = true; state.authVia = "otp-session"; state.authExpires = r.expires_at || null;
-      renderTokenBtn();
-      toast("OTP login successful");
-      closeModal(); render();
-    } catch(e){
-      statusEl.innerHTML = '<span class="tiny" style="color:var(--danger)">' + esc(e.message) + "</span>";
-      $("#tk-otp").value = "";
-      $("#tk-otp").focus();
-      btn.disabled = false; btn.textContent = "Verify & log in";
-    }
-  };
-  const otpInput = $("#tk-otp");
-  if (otpInput){
+  // --- 6-slot OTP (oterm 范式): 透明输入框覆盖 + 插槽同步 + 输满自动提交 ---
+  const otpInput = $("#tk-otp"), boxes = $("#tk-otp-boxes");
+  if (otpInput && boxes){
+    const slots = [...boxes.children];
+    let submitting = false;
+    const syncSlots = ()=>{
+      const v = otpInput.value;
+      slots.forEach((el,i)=>{
+        el.textContent = v[i] || "";
+        el.classList.toggle("filled", i < v.length);
+        el.classList.toggle("active", i === Math.min(v.length, 5) && document.activeElement === otpInput);
+      });
+    };
+    const doOtpLogin = async ()=>{
+      if (submitting) return;
+      const code = otpInput.value;
+      if (!/^\d{6}$/.test(code)) return;
+      submitting = true;
+      boxes.classList.add("verifying");
+      statusEl.innerHTML = '<span class="tiny muted">正在验证…</span>';
+      try {
+        const r = await api("/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({code})});
+        if (r.token) localStorage.setItem("ogit_token", r.token);
+        state.authed = true; state.authVia = "otp-session"; state.authExpires = r.expires_at || null;
+        renderTokenBtn();
+        toast("OTP 登录成功");
+        closeModal(); render();
+      } catch(e){
+        boxes.classList.remove("verifying");
+        boxes.classList.add("error");
+        statusEl.innerHTML = '<span class="tiny" style="color:var(--danger)">' + esc(errText(e)) + "</span>";
+        setTimeout(()=>boxes.classList.remove("error"), 420);
+        otpInput.value = "";
+        syncSlots();
+        otpInput.focus();
+        submitting = false;
+      }
+    };
     otpInput.addEventListener("input", ()=>{
-      const v = otpInput.value.replace(/[^0-9]/g, "").slice(0,6);
-      otpInput.value = v;
-      if (v.length === 6) doOtpLogin();
+      otpInput.value = otpInput.value.replace(/[^0-9]/g, "").slice(0,6);
+      statusEl.innerHTML = "";
+      syncSlots();
+      if (otpInput.value.length === 6) doOtpLogin();
     });
-    otpInput.addEventListener("keydown", e=>{ if (e.key === "Enter") doOtpLogin(); });
-    const loginBtn = $("#tk-login");
-    if (loginBtn) loginBtn.addEventListener("click", doOtpLogin);
-    setTimeout(()=>otpInput.focus(), 40);
+    otpInput.addEventListener("focus", syncSlots);
+    otpInput.addEventListener("blur", syncSlots);
+    boxes.addEventListener("click", ()=>otpInput.focus());
+    syncSlots();
+    setTimeout(()=>otpInput.focus(), 60);
   }
   $("#tk-save").addEventListener("click", async ()=>{
     const v = $("#tk-val").value.trim();
-    if (!v){ toast("Token is empty", true); return; }
+    if (!v){ toast("令牌不能为空", true); return; }
     localStorage.setItem("ogit_token", v);
     try {
       const w = await api("/whoami");
       if (w.authed){
         state.authed = true; state.authVia = w.via; state.authExpires = w.expires_at || null;
-        renderTokenBtn(); toast("Static token accepted (legacy)"); closeModal(); render();
+        renderTokenBtn(); toast("静态令牌已接受（遗留方式）"); closeModal(); render();
       } else {
         localStorage.removeItem("ogit_token");
-        toast("Token was not accepted by the server", true);
+        toast("服务器未接受该令牌", true);
       }
-    } catch(e){ localStorage.removeItem("ogit_token"); toast(e.message, true); }
+    } catch(e){ localStorage.removeItem("ogit_token"); toast(errText(e), true); }
   });
   $("#tk-clear").addEventListener("click", ()=>{
     localStorage.removeItem("ogit_token");
     state.authed = false; state.authVia = null; state.authExpires = null;
     renderTokenBtn();
-    toast("Saved token removed (server session unchanged — use Log out to revoke)");
+    toast("已移除保存的令牌（服务端会话未撤销，用「登出」撤销）");
     closeModal(); render();
   });
 }
 function requireAuthed(){
   if (state.authed) return true;
-  toast("Log in with OTP first", true);
+  toast("请先用 OTP 登录", true);
   openTokenModal();
   return false;
 }
 
 function openCreateModal(){
   if (!requireAuthed()) return;
-  openModal(`<h2>New repository</h2><div class="sub">Creates an empty bare repository in ostore storage. Push existing code afterwards with <span class="mono">git push</span>.</div>
-    <div class="field"><label>Name *</label><input class="inp" id="cr-name" placeholder="my-project" autocomplete="off"><div class="hint">Letters, digits, <span class="mono">. _ -</span>. Clone URL: <span class="mono">…/${"<name>"}.git</span></div></div>
-    <div class="field"><label>Description</label><input class="inp" id="cr-desc" placeholder="What is this repository?" autocomplete="off"></div>
-    <div class="field"><label>Visibility</label><select class="inp" id="cr-vis"><option value="private">private — token required</option><option value="public">public — anyone can clone &amp; browse</option></select></div>
-    <div class="field"><label class="chk"><input type="checkbox" id="cr-readme" checked> Initialize with a README (first commit)</label></div>
-    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="cr-go">Create repository</button></div>`);
+  openModal(`<h2>新建仓库</h2><div class="sub">在 ostore 存储中创建一个空裸仓库。之后用 <span class="mono">git push</span> 把已有代码推上来。</div>
+    <div class="field"><label>名称 *</label><input class="inp" id="cr-name" placeholder="my-project" autocomplete="off"><div class="hint">字母、数字与 <span class="mono">. _ -</span>。克隆地址：<span class="mono">…/${"<name>"}.git</span></div></div>
+    <div class="field"><label>描述</label><input class="inp" id="cr-desc" placeholder="这个仓库是做什么的？" autocomplete="off"></div>
+    <div class="field"><label>可见性</label><select class="inp" id="cr-vis"><option value="private">私有 —— 需登录才能读取或推送</option><option value="public">公开 —— 任何人可克隆与浏览</option></select></div>
+    <div class="field"><label class="chk"><input type="checkbox" id="cr-readme" checked> 初始化 README（首次提交）</label></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="cr-go">创建仓库</button></div>`);
   $("#cr-go").addEventListener("click", async ()=>{
     const name = $("#cr-name").value.trim();
-    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes("..")){ toast("Invalid repository name", true); return; }
-    const btn = $("#cr-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Creating…';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes("..")){ toast("仓库名称不合法", true); return; }
+    const btn = $("#cr-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 创建中…';
     try {
       const r = await api("/repos", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({name, description: $("#cr-desc").value.trim(), visibility: $("#cr-vis").value, init_readme: $("#cr-readme").checked})});
       closeModal();
-      toast("Repository created");
+      toast("仓库已创建");
       navigate(repoUrl(r.name));
-    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Create repository"; }
+    } catch(e){ toast(errText(e), true); btn.disabled = false; btn.textContent = "创建仓库"; }
   });
 }
 
 function openImportModal(){
   if (!requireAuthed()) return;
-  openModal(`<h2>Import repository</h2><div class="sub">Mirror-clone an existing Git remote (http/https) into ostore storage. Great for migrations and backups.</div>
-    <div class="field"><label>Remote URL *</label><input class="inp" id="im-url" placeholder="https://github.com/user/repo.git" autocomplete="off"></div>
-    <div class="field"><label>Name</label><input class="inp" id="im-name" placeholder="derived from URL" autocomplete="off"><div class="hint">Leave empty to derive from the URL.</div></div>
-    <div class="field"><label>Description</label><input class="inp" id="im-desc" placeholder="Mirror of …" autocomplete="off"></div>
-    <div class="field"><label>Visibility</label><select class="inp" id="im-vis"><option value="private">private — token required</option><option value="public">public — anyone can clone &amp; browse</option></select></div>
-    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="im-go">Import mirror</button></div>`);
+  openModal(`<h2>导入仓库</h2><div class="sub">把已有 Git 远端（http/https）镜像克隆进 ostore 存储，适合迁移与备份。</div>
+    <div class="field"><label>远端 URL *</label><input class="inp" id="im-url" placeholder="https://github.com/user/repo.git" autocomplete="off"></div>
+    <div class="field"><label>名称</label><input class="inp" id="im-name" placeholder="从 URL 推导" autocomplete="off"><div class="hint">留空则从 URL 自动推导。</div></div>
+    <div class="field"><label>描述</label><input class="inp" id="im-desc" placeholder="镜像自 …" autocomplete="off"></div>
+    <div class="field"><label>可见性</label><select class="inp" id="im-vis"><option value="private">私有 —— 需登录才能读取或推送</option><option value="public">公开 —— 任何人可克隆与浏览</option></select></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="im-go">导入镜像</button></div>`);
   $("#im-go").addEventListener("click", async ()=>{
     const url = $("#im-url").value.trim();
-    if (!/^https?:\/\//.test(url)){ toast("URL must be http(s)", true); return; }
-    const btn = $("#im-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Cloning mirror…';
+    if (!/^https?:\/\//.test(url)){ toast("URL 必须以 http(s) 开头", true); return; }
+    const btn = $("#im-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 克隆镜像中…';
     try {
       const r = await api("/import", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url, name: $("#im-name").value.trim() || undefined, description: $("#im-desc").value.trim(), visibility: $("#im-vis").value})});
       closeModal();
-      toast("Repository imported");
+      toast("镜像导入完成");
       navigate(repoUrl(r.name));
-    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Import mirror"; }
+    } catch(e){ toast(errText(e), true); btn.disabled = false; btn.textContent = "导入镜像"; }
   });
 }
 
@@ -1051,23 +1144,23 @@ function openUploadModal(name, detail, branch, targetPath){
   const branchesOpts = (detail.branches||[]).map(b=>`<option value="${esc(b.name)}" ${b.name===branch?"selected":""}>${esc(b.name)}</option>`).join("");
   const savedName = localStorage.getItem("ogit_author_name") || "";
   const savedEmail = localStorage.getItem("ogit_author_email") || "";
-  openModal(`<h2>Upload files</h2><div class="sub">Files are committed to <b>${esc(name)}</b> on the selected branch — no local git needed. The commit is pushed into the bare repo and synced to ostore.</div>
-    <div class="dropzone" id="up-zone">Drop files here, or click to browse<br><span class="tiny">multiple files supported · landed at the target path</span></div>
+  openModal(`<h2>上传文件</h2><div class="sub">文件将提交到 <b>${esc(name)}</b> 的所选分支——无需本地 git。提交会写入裸仓库并同步回 ostore。</div>
+    <div class="dropzone" id="up-zone">拖放文件到此处，或点击选择<br><span class="tiny">支持多选 · 落入下方目标路径</span></div>
     <input type="file" id="up-input" multiple style="display:none">
     <div id="up-list" style="margin-top:10px"></div>
-    <div class="field" style="margin-top:14px"><label>Target path in repository</label><input class="inp" id="up-path" value="${esc(targetPath||"")}" placeholder="(repository root)"></div>
-    <div class="field"><label>Branch</label><select class="inp" id="up-branch">${branchesOpts || `<option value="${esc(branch)}">${esc(branch)}</option>`}</select></div>
-    <div class="field"><label>Commit message</label><input class="inp" id="up-msg" placeholder="Upload files via ogit web UI"></div>
+    <div class="field" style="margin-top:14px"><label>仓库内目标路径</label><input class="inp" id="up-path" value="${esc(targetPath||"")}" placeholder="（仓库根目录）"></div>
+    <div class="field"><label>分支</label><select class="inp" id="up-branch">${branchesOpts || `<option value="${esc(branch)}">${esc(branch)}</option>`}</select></div>
+    <div class="field"><label>提交说明</label><input class="inp" id="up-msg" placeholder="通过 ogit 网页上传"></div>
     <div class="rowline">
-      <div class="field" style="flex:1;margin-bottom:0"><label>Author name</label><input class="inp" id="up-an" value="${esc(savedName)}" placeholder="Your name"></div>
-      <div class="field" style="flex:1;margin-bottom:0"><label>Author email</label><input class="inp" id="up-ae" value="${esc(savedEmail)}" placeholder="you@example.com"></div>
+      <div class="field" style="flex:1;margin-bottom:0"><label>作者姓名</label><input class="inp" id="up-an" value="${esc(savedName)}" placeholder="你的名字"></div>
+      <div class="field" style="flex:1;margin-bottom:0"><label>作者邮箱</label><input class="inp" id="up-ae" value="${esc(savedEmail)}" placeholder="you@example.com"></div>
     </div>
-    <div class="field" style="margin-top:14px"><label>Remove paths <span class="muted" style="font-weight:400">(optional, one per line — directories allowed)</span></label><textarea class="inp" id="up-remove" rows="2" placeholder="old/file.txt"></textarea></div>
-    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="up-go">Commit upload</button></div>`);
+    <div class="field" style="margin-top:14px"><label>删除路径 <span class="muted" style="font-weight:400">（可选，每行一个，目录可删）</span></label><textarea class="inp" id="up-remove" rows="2" placeholder="old/file.txt"></textarea></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" id="up-go">提交上传</button></div>`);
   const zone = $("#up-zone"), input = $("#up-input"), list = $("#up-list");
   const renderList = ()=>{
     if (!state.uploadFiles.length){ list.innerHTML = ""; return; }
-    list.innerHTML = state.uploadFiles.map((f,i)=>`<div class="up-file"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</span><span class="muted small">${fmtSize(f.size)}</span><button class="icon-btn" data-rm="${i}" title="Remove">✕</button></div>`).join("");
+    list.innerHTML = state.uploadFiles.map((f,i)=>`<div class="up-file"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</span><span class="muted small">${fmtSize(f.size)}</span><button class="icon-btn" data-rm="${i}" title="移除">✕</button></div>`).join("");
     list.querySelectorAll("[data-rm]").forEach(b=>b.addEventListener("click", ()=>{ state.uploadFiles.splice(Number(b.getAttribute("data-rm")),1); renderList(); }));
   };
   const addFiles = fs => { [...fs].forEach(f=>state.uploadFiles.push(f)); renderList(); };
@@ -1078,25 +1171,25 @@ function openUploadModal(name, detail, branch, targetPath){
   zone.addEventListener("drop", e=>{ e.preventDefault(); zone.classList.remove("drag"); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
   $("#up-go").addEventListener("click", async ()=>{
     const removeText = $("#up-remove").value.trim();
-    if (!state.uploadFiles.length && !removeText){ toast("Choose at least one file (or a path to remove)", true); return; }
+    if (!state.uploadFiles.length && !removeText){ toast("请至少选择一个文件（或填写要删除的路径）", true); return; }
     const an = $("#up-an").value.trim(), ae = $("#up-ae").value.trim();
     if (an) localStorage.setItem("ogit_author_name", an);
     if (ae) localStorage.setItem("ogit_author_email", ae);
-    const btn = $("#up-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Committing…';
+    const btn = $("#up-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> 提交中…';
     try {
       const fd = new FormData();
       state.uploadFiles.forEach(f=>fd.append("files", f, f.name));
       fd.append("path", $("#up-path").value.trim());
       fd.append("branch", $("#up-branch").value);
-      fd.append("message", $("#up-msg").value.trim() || "Upload files via ogit web UI");
+      fd.append("message", $("#up-msg").value.trim() || "通过 ogit 网页上传文件");
       fd.append("author_name", an);
       fd.append("author_email", ae);
       if (removeText) fd.append("remove", removeText);
       const r = await api("/repos/" + encodeURIComponent(name) + "/upload", {method:"POST", body: fd});
       closeModal();
-      toast("Committed " + (r.commit || "").slice(0,10));
+      toast("已提交 " + (r.commit || "").slice(0,10));
       navigate(repoUrl(name, "commit/" + r.commit));
-    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Commit upload"; }
+    } catch(e){ toast(errText(e), true); btn.disabled = false; btn.textContent = "提交上传"; }
   });
 }
 
@@ -1104,7 +1197,7 @@ function openUploadModal(name, detail, branch, targetPath){
 async function render(){
   const route = parseRoute();
   state.route = route;
-  document.title = "ogit — git over ostore";
+  document.title = "ogit · Git 托管";
   if (route.view === "list"){
     searchEl.style.display = "";
     await renderList();
