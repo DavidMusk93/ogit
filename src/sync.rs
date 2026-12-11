@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use tokio::io::AsyncReadExt;
@@ -203,24 +204,49 @@ impl Syncer {
         let local = self.local_files(&bare).await?;
         let prefix = self.bare_prefix(name);
 
+        // Decide downloads sequentially (manifest fast-path hashing), then
+        // fetch with bounded parallelism: repos with thousands of loose
+        // objects would otherwise be one HTTP round trip at a time.
+        let mut need: Vec<(String, String)> = Vec::new();
         for (rel, (_size, sha)) in &remote {
-            let need = match local.get(rel) {
+            let stale = match local.get(rel) {
                 None => true,
                 Some(abs) => self.local_sha(rel, abs, &mut manifest).await? != *sha,
             };
-            if need {
-                let dest = bare.join(rel);
-                self.store.get_to_file(&format!("{prefix}/{rel}"), &dest).await?;
-                let (size, mtime_ns) = Self::stat_entry(&dest).await?;
-                manifest.insert(
-                    rel.clone(),
-                    ManifestEntry {
-                        size,
-                        mtime_ns,
-                        sha256: sha.clone(),
-                    },
-                );
+            if stale {
+                need.push((rel.clone(), sha.clone()));
             }
+        }
+        let store = self.store.clone();
+        let bare_dl = bare.clone();
+        let prefix_dl = prefix.clone();
+        let downloaded: Vec<ApiResult<(String, ManifestEntry)>> = futures::stream::iter(need)
+            .map(|(rel, sha)| {
+                let store = store.clone();
+                let bare_dl = bare_dl.clone();
+                let prefix_dl = prefix_dl.clone();
+                async move {
+                    let dest = bare_dl.join(&rel);
+                    store
+                        .get_to_file(&format!("{prefix_dl}/{rel}"), &dest)
+                        .await?;
+                    let (size, mtime_ns) = Self::stat_entry(&dest).await?;
+                    Ok((
+                        rel,
+                        ManifestEntry {
+                            size,
+                            mtime_ns,
+                            sha256: sha,
+                        },
+                    ))
+                }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        for res in downloaded {
+            let (rel, entry) = res?;
+            manifest.insert(rel, entry);
         }
         // Local-only files are stale (remote is authoritative under lock).
         for rel in local.keys() {
@@ -240,19 +266,20 @@ impl Syncer {
         let mut manifest = self.load_manifest(name).await;
         let local = self.local_files(&bare).await?;
 
-        // Order: objects/info/hooks first, refs + packed-refs next,
-        // HEAD/config last (they are the commit point observers look at).
-        let mut rels: Vec<String> = local.keys().cloned().collect();
-        rels.sort_by_key(|r| order_key(r));
-        for rel in &rels {
-            let abs = &local[rel];
+        // Compute hashes sequentially (manifest fast path), collect jobs.
+        // Order groups preserve the commit-point property: objects first,
+        // refs + packed-refs next, HEAD/config last.
+        let mut groups: Vec<Vec<(String, PathBuf, String, u64)>> = vec![Vec::new(), Vec::new(), Vec::new()];
+        for (rel, abs) in &local {
             let sha = self.local_sha(rel, abs, &mut manifest).await?;
             let same = remote.get(rel).map(|(_, rsha)| rsha == &sha).unwrap_or(false);
             if !same {
-                self.store
-                    .put_file(&format!("{prefix}/{rel}"), abs, &sha)
-                    .await?;
+                let size = manifest.get(rel).map(|e| e.size).unwrap_or(0);
+                groups[order_key(rel) as usize].push((rel.clone(), abs.clone(), sha, size));
             }
+        }
+        for group in groups {
+            self.upload_group(&prefix, group).await?;
         }
         for rel in remote.keys() {
             if !local.contains_key(rel) {
@@ -261,6 +288,55 @@ impl Syncer {
             }
         }
         self.save_manifest(name, &manifest).await
+    }
+
+    /// Upload one ordering group: small files ride ostore /api/batch
+    /// (few round trips for thousands of loose objects), large files
+    /// (packs) stream via PUT with bounded parallelism.
+    async fn upload_group(
+        &self,
+        prefix: &str,
+        jobs: Vec<(String, PathBuf, String, u64)>,
+    ) -> ApiResult<()> {
+        const SMALL_MAX: u64 = 1024 * 1024;
+        const BATCH_MAX_COUNT: usize = 128;
+        const BATCH_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+        let mut batch: Vec<(String, Vec<u8>)> = Vec::new();
+        let mut batch_bytes: u64 = 0;
+        let mut large: Vec<(String, PathBuf, String)> = Vec::new();
+        for (rel, abs, sha, size) in jobs {
+            if size <= SMALL_MAX {
+                let data = tokio::fs::read(&abs).await?;
+                batch_bytes += data.len() as u64;
+                batch.push((format!("{prefix}/{rel}"), data));
+                if batch.len() >= BATCH_MAX_COUNT || batch_bytes >= BATCH_MAX_BYTES {
+                    self.store.batch_put(&batch).await?;
+                    batch.clear();
+                    batch_bytes = 0;
+                }
+            } else {
+                large.push((rel, abs, sha));
+            }
+        }
+        if !batch.is_empty() {
+            self.store.batch_put(&batch).await?;
+        }
+        let store = self.store.clone();
+        let prefix = prefix.to_string();
+        let results: Vec<ApiResult<()>> = futures::stream::iter(large)
+            .map(|(rel, abs, sha)| {
+                let store = store.clone();
+                let prefix = prefix.clone();
+                async move { store.put_file(&format!("{prefix}/{rel}"), &abs, &sha).await }
+            })
+            .buffer_unordered(4)
+            .collect()
+            .await;
+        for r in results {
+            r?;
+        }
+        Ok(())
     }
 
     /// Wipe local cache for a repo (after remote delete/rename).
@@ -298,9 +374,9 @@ impl Syncer {
 
 fn order_key(rel: &str) -> u8 {
     if rel == "HEAD" || rel == "config" {
-        9
+        2
     } else if rel.starts_with("refs/") || rel == "packed-refs" {
-        8
+        1
     } else {
         0
     }

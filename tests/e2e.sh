@@ -60,7 +60,7 @@ echo "== starting ogit on $OGIT_PORT (base /git)"
 printf 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' > "$TMP/totp.secret"
 OSTORE_URL="$OSTORE_URL" OSTORE_TOKEN="$SCOPED" OGIT_TOKEN="$OGIT_TOKEN" \
 OGIT_HOST=127.0.0.1 OGIT_PORT="$OGIT_PORT" OGIT_BASE_PATH=/git \
-OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" \
+OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" OGIT_AUTO_GC_MAX_BYTES=0 \
 OGIT_UPLOAD_AUTHOR_NAME="E2E Tester" OGIT_UPLOAD_AUTHOR_EMAIL="e2e@example.com" \
   "$OGIT_BIN" >"$TMP/ogit.log" 2>&1 &
 OGIT_PID=$!
@@ -161,6 +161,26 @@ git clone -q "http://ogit:$OGIT_TOKEN@127.0.0.1:$OGIT_PORT/git/mirror.git" "$TMP
 check "imported mirror has docs" test -f "$TMP/work6/docs/guide.md"
 
 
+
+echo "== many small files + one 3MiB blob, then cold-cache resync"
+cd "$TMP/work3"
+git config user.name "E2E Tester"; git config user.email "e2e@example.com"
+git pull -q --rebase origin main
+mkdir -p many
+python3 -c "
+import os
+for i in range(300):
+    open(f'many/f{i:03d}.txt', 'w').write(f'file {i}\n')
+open('big3.bin', 'wb').write(os.urandom(3 * 1024 * 1024))
+"
+git add -A && git commit -qm "many files + big blob"
+git push -q "http://ogit:$OGIT_TOKEN@127.0.0.1:$OGIT_PORT/git/demo.git" main 2>"$TMP/push-many.log" || { cat "$TMP/push-many.log"; echo "FAIL - push many"; exit 1; }
+check "many-files push landed" eq "$(git ls-remote "http://ogit:$OGIT_TOKEN@127.0.0.1:$OGIT_PORT/git/demo.git" main | cut -f1)" "$(git rev-parse HEAD)"
+rm -rf "$TMP/ogit-cache/demo.git" "$TMP/ogit-cache/demo.manifest.json"
+git clone --quiet "$OGIT_URL/git/demo.git" "$TMP/work8"
+check "cold-cache clone has 300 files" eq "$(ls "$TMP/work8/many" | wc -l | tr -d ' ')" "300"
+check "cold-cache clone has 3MiB blob" eq "$(stat -c %s "$TMP/work8/big3.bin")" "3145728"
+
 echo "== OTP login: issue, replay-protect, session push, static disable"
 totp_py() { python3 - "$1" <<'PY'
 import hmac, hashlib, struct, time, base64, sys
@@ -201,7 +221,7 @@ check "FE has OTP login modal" grep -q "One-time code" <(curl -sf "$OGIT_URL/git
 kill "$OGIT_PID"; sleep 0.5
 OSTORE_URL="$OSTORE_URL" OSTORE_TOKEN="$SCOPED" OGIT_TOKEN="$OGIT_TOKEN" \
 OGIT_HOST=127.0.0.1 OGIT_PORT="$OGIT_PORT" OGIT_BASE_PATH=/git \
-OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" \
+OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" OGIT_AUTO_GC_MAX_BYTES=0 \
 OGIT_DISABLE_STATIC_TOKEN=1 \
 OGIT_UPLOAD_AUTHOR_NAME="E2E Tester" OGIT_UPLOAD_AUTHOR_EMAIL="e2e@example.com" \
   "$OGIT_BIN" >"$TMP/ogit2.log" 2>&1 &

@@ -36,6 +36,12 @@ pub struct Config {
     /// Server-side TOTP secret file (0600). Never served over HTTP;
     /// enroll/rotate with `ogit otp init|show` on the server.
     pub totp_secret_file: PathBuf,
+    /// Post-push auto-gc runs only when the local bare repo is at most this
+    /// many bytes (OGIT_AUTO_GC_MAX_BYTES, default 512 MiB). Above it, ogit
+    /// runs the cheap `git prune-packed` instead: the pack pushed by
+    /// receive-pack syncs incrementally instead of being re-packed and
+    /// re-uploaded whole on every push. Manual gc stays in the UI/API.
+    pub auto_gc_max_bytes: u64,
     /// OGIT_DISABLE_STATIC_TOKEN=1 rejects the static OGIT_TOKEN entirely;
     /// OTP-issued sessions are then the only client credential.
     pub disable_static_token: bool,
@@ -100,6 +106,12 @@ impl Config {
                 .join("cache"),
         };
         let totp_secret_file = default_totp_path(&cache_root);
+        let auto_gc_max_bytes = match env::var("OGIT_AUTO_GC_MAX_BYTES") {
+            Ok(v) => v
+                .parse::<u64>()
+                .map_err(|_| format!("OGIT_AUTO_GC_MAX_BYTES is not a valid byte count: {v}"))?,
+            Err(_) => 512 * 1024 * 1024,
+        };
         let disable_static_token = matches!(
             env::var("OGIT_DISABLE_STATIC_TOKEN").as_deref(),
             Ok("1") | Ok("true")
@@ -123,6 +135,7 @@ impl Config {
             upload_author_email: env_nonempty("OGIT_UPLOAD_AUTHOR_EMAIL")
                 .unwrap_or_else(|| "upload@ogit.local".to_string()),
             totp_secret_file,
+            auto_gc_max_bytes,
             disable_static_token,
         })
     }

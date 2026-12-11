@@ -158,7 +158,11 @@ impl Store {
         if let Some(parent) = dest.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        let tmp = dest.with_extension("ogit-dl-tmp");
+        // Append (not with_extension): `pack-X.pack` and `pack-X.idx` must
+        // not collide on the same temp name under parallel downloads.
+        let mut tmp_os = dest.as_os_str().to_owned();
+        tmp_os.push(".ogit-dl-tmp");
+        let tmp = std::path::PathBuf::from(tmp_os);
         let mut file = tokio::fs::File::create(&tmp).await?;
         let mut stream = tokio_util::io::StreamReader::new(
             resp.bytes_stream()
@@ -229,6 +233,44 @@ impl Store {
             .map_err(|e| ApiError::internal(format!("ostore put {rel} unreachable: {e}")))?;
         if !resp.status().is_success() {
             return Err(Self::fail(resp, rel).await);
+        }
+        Ok(())
+    }
+
+    /// Batch-write many small objects in one round trip (ostore /api/batch:
+    /// ≤256 objects, ≤16 MiB decoded). Used by sync_out for the many-small-
+    /// files case (loose git objects); large packs use streaming PUT.
+    pub async fn batch_put(&self, objects: &[(String, Vec<u8>)]) -> ApiResult<()> {
+        use base64::Engine;
+        let objs: Vec<serde_json::Value> = objects
+            .iter()
+            .map(|(path, data)| {
+                serde_json::json!({
+                    "path": path,
+                    "data_b64": base64::engine::general_purpose::STANDARD.encode(data),
+                })
+            })
+            .collect();
+        let url = self.url("/api/batch");
+        let resp = self
+            .auth(self.http.post(&url))
+            .json(&serde_json::json!({ "objects": objs }))
+            .send()
+            .await
+            .map_err(|e| ApiError::internal(format!("ostore batch unreachable: {e}")))?;
+        if !resp.status().is_success() {
+            return Err(Self::fail(resp, "batch put").await);
+        }
+        let parsed: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| ApiError::internal(format!("bad ostore batch response: {e}")))?;
+        if let Some(failed) = parsed.get("failed").and_then(|v| v.as_array()) {
+            if !failed.is_empty() {
+                return Err(ApiError::internal(format!(
+                    "ostore batch put partially failed: {failed:?}"
+                )));
+            }
         }
         Ok(())
     }

@@ -86,6 +86,7 @@ All configuration is via environment variables (see
 | `OGIT_BASE_PATH` | `/git` | Mount point (`""` = server root). Clone URLs become `<host><base>/<name>.git`. |
 | `OGIT_CACHE` | `./cache` | Local materialized bare repos, manifests, CGI temp files. **Cache only — ostore is authoritative.** The cache can be deleted and rebuilt by syncing in. |
 | `OGIT_IMPORT_ALLOW_PRIVATE` | off | Allow importing mirrors from LAN/loopback hosts. |
+| `OGIT_AUTO_GC_MAX_BYTES` | 512 MiB | Post-push `git gc` runs only at/below this bare-repo size; larger repos get cheap `prune-packed` so pushed packs sync incrementally instead of being re-packed and re-uploaded whole. |
 | `OGIT_TOTP_SECRET_FILE` | `<cache>/../totp.secret` | Server-side TOTP secret file (0600). Enroll/rotate with `ogit otp init` **on the server**; never served over HTTP. |
 | `OGIT_DISABLE_STATIC_TOKEN` | off | When `1`, the static `OGIT_TOKEN` is rejected entirely — OTP sessions are the only client credential. |
 | `GIT_BIN` | `git` | Git binary. |
@@ -216,8 +217,10 @@ sync_in (before any op, under per-repo lock)
     ensure skeleton dirs (refs/, objects/, …) exist
 
 sync_out (after mutations; for push: before responding)
-  local walk vs remote list → PUT changed/new files in order
+  local walk vs remote list → upload changed/new files in order groups
   objects/**, info/**  →  refs/**, packed-refs  →  HEAD, config
+  (small objects via ostore /api/batch, large packs via streaming PUT,
+   bounded parallelism of 4; sync_in downloads likewise)
   → DELETE remote-only files
 ```
 
@@ -229,10 +232,16 @@ single-instance discipline ostore itself uses).
 
 ## Known limits (honest list)
 
-- CGI/module responses are spooled to temp files (request bodies stream in;
-  responses stream back from disk after `http-backend` finishes). Enormous
-  single-request packs are therefore latency- rather than memory-bound, but
-  extremely large clones still spool on local disk first.
+- **Cloudflare Tunnel upload limit (empirical)**: a single git-push request
+  over ~100 MB is rejected at the Cloudflare edge with **413** on free-tier
+  zones (verified: 150 MB pack → 413 in ~9 s via tunnel; same pack via
+  direct/localhost push succeeds). Downloads have no such cap (150 MB clone
+  via tunnel verified, md5-identical). Workarounds for very large pushes:
+  push refs incrementally (per-branch pushes split the pack), or push the
+  initial large history over a direct path to ogit (LAN/Tailscale/SSH
+  forward to the ogit port) and use the tunnel for everyday remotes.
+  Clone/fetch responses stream (no spooling); sync between ogit and ostore
+  uses parallel transfers + ostore batch writes for small objects.
 - Every operation syncs first; the manifest fast path makes unchanged repos
   cheap, but a cold cache downloads the whole bare repo once.
 - Web upload flattens file names to basenames (browser `webkitRelativePath`

@@ -1032,3 +1032,149 @@ fn validate_author(name: &str, email: &str) -> ApiResult<()> {
     }
     Ok(())
 }
+
+/// Streaming variant of `http_backend` for read-only operations
+/// (upload-pack / dumb GET): CGI headers are parsed as soon as
+/// http-backend emits them and the body streams straight to the client.
+/// Nothing is spooled, so a large clone's first byte arrives immediately
+/// instead of after the whole pack is generated — important behind
+/// proxies/tunnels with header/idle timeouts. Pushes keep the buffered
+/// variant so sync-back-to-ostore completes before the response.
+#[allow(clippy::too_many_arguments)]
+pub async fn http_backend_stream(
+    git_bin: &str,
+    cache_root: &Path,
+    name: &str,
+    rest: &str,
+    method: &str,
+    query_raw: &str,
+    content_type: Option<&str>,
+    git_protocol: Option<String>,
+    remote_user: Option<&str>,
+    body: axum::body::Body,
+) -> ApiResult<(u16, Vec<(String, String)>, axum::body::Body)> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let path_info = format!("/{name}.git{rest}");
+    let mut cmd = Command::new(git_bin);
+    cmd.arg("http-backend")
+        .env("GIT_PROJECT_ROOT", cache_root)
+        .env("GIT_HTTP_EXPORT_ALL", "1")
+        .env("PATH_INFO", &path_info)
+        .env("REQUEST_METHOD", method)
+        .env("QUERY_STRING", query_raw)
+        .env("CONTENT_TYPE", content_type.unwrap_or(""))
+        .env("REMOTE_ADDR", "127.0.0.1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(u) = remote_user {
+        cmd.env("REMOTE_USER", u);
+    }
+    if let Some(p) = &git_protocol {
+        cmd.env("GIT_PROTOCOL", p);
+        cmd.env("HTTP_GIT_PROTOCOL", p);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("cannot run git http-backend: {e}")))?;
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let mut stderr_pipe = child.stderr.take().expect("piped stderr");
+    let stdout_pipe = child.stdout.take().expect("piped stdout");
+    let repo_name = name.to_string();
+    let repo_path_info = path_info.clone();
+    tokio::spawn(async move {
+        let mut reader = tokio_util::io::StreamReader::new(
+            futures::StreamExt::map(
+                body.into_data_stream(),
+                |r| r.map_err(|e| std::io::Error::other(e.to_string())),
+            ),
+        );
+        let _ = tokio::io::copy(&mut reader, &mut stdin).await;
+    });
+    tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut chunk = vec![0u8; 8192];
+        loop {
+            match stderr_pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < 65536 {
+                        buf.extend_from_slice(&chunk[..n]);
+                    }
+                }
+            }
+        }
+        let status = child.wait().await;
+        if let Ok(st) = status {
+            if !st.success() {
+                tracing::warn!(
+                    repo = %repo_name,
+                    path = %repo_path_info,
+                    status = %st,
+                    stderr = %String::from_utf8_lossy(&buf).chars().take(400).collect::<String>(),
+                    "git http-backend (stream) exited non-zero"
+                );
+            }
+        }
+    });
+    let mut reader = BufReader::new(stdout_pipe);
+    let mut status = 200u16;
+    let mut headers: Vec<(String, String)> = Vec::new();
+    let mut total = 0usize;
+    loop {
+        let mut line = String::new();
+        let n = reader
+            .read_line(&mut line)
+            .await
+            .map_err(|e| ApiError::internal(format!("reading CGI headers: {e}")))?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+        if total > 65536 {
+            return Err(ApiError::internal("CGI header block too large"));
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            break;
+        }
+        if let Some(rest) = trimmed.to_ascii_lowercase().strip_prefix("status:") {
+            let _ = rest;
+            if let Some(code) = trimmed
+                .split(':')
+                .nth(1)
+                .and_then(|v| v.trim().split_whitespace().next())
+                .and_then(|v| v.parse::<u16>().ok())
+            {
+                status = code;
+            }
+            continue;
+        }
+        if let Some((k, v)) = trimmed.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    Ok((
+        status,
+        headers,
+        axum::body::Body::from_stream(ReaderStream::new(reader)),
+    ))
+}
+
+/// Cheap post-push cleanup for large repos: drop loose objects already in
+/// packs without rewriting the packs themselves.
+pub async fn prune_packed(git_bin: &str, bare: &Path) {
+    let out = exec(
+        git_bin,
+        &bare_args(bare, &["prune-packed", "-q"]),
+        1024 * 1024,
+        300,
+    )
+    .await;
+    if let Ok(o) = out {
+        if !o.success && !o.truncated {
+            tracing::warn!(stderr = %o.stderr.trim(), "git prune-packed failed (continuing)");
+        }
+    }
+}

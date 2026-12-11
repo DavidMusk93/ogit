@@ -1243,7 +1243,100 @@ pub async fn fallback(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
-    let cgi = match gitx::http_backend(
+    // Pushes (receive-pack) keep the buffered path: the response is small,
+    // and sync-back-to-ostore must finish before we answer (durability).
+    // Everything else streams: CGI headers go out immediately and the body
+    // flows straight through, so large clones never wait for whole-pack
+    // generation behind a proxy/tunnel timeout.
+    if is_receive {
+        let cgi = match gitx::http_backend(
+            &st.cfg.git_bin,
+            &st.cfg.cache_root,
+            &name,
+            &rest,
+            method.as_str(),
+            &query_raw,
+            content_type.as_deref(),
+            git_protocol,
+            if authed { Some("ogit") } else { None },
+            body,
+        )
+        .await
+        {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::error!(error = %e.message, repo = %name, "http-backend failed");
+                return text_response(StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n");
+            }
+        };
+
+        // Push durability + maintenance. Full gc (which repacks every
+        // object into a new pack that would then re-upload whole) is only
+        // worthwhile for small repos; large repos get the cheap
+        // prune-packed, and the pushed pack syncs incrementally.
+        if method == Method::POST {
+            let size = st.sync.local_size(&bare).await;
+            if size <= st.cfg.auto_gc_max_bytes {
+                if let Err(e) = gitx::gc_bare(&st.cfg.git_bin, &bare).await {
+                    tracing::warn!(error = %e.message, repo = %name, "post-push gc failed (continuing)");
+                }
+            } else {
+                tracing::info!(
+                    repo = %name,
+                    bytes = size,
+                    threshold = st.cfg.auto_gc_max_bytes,
+                    "skipping post-push gc for large repo; prune-packed only (run gc manually via UI/API)"
+                );
+                gitx::prune_packed(&st.cfg.git_bin, &bare).await;
+            }
+            if let Err(e) = st.sync.sync_out(&name).await {
+                tracing::error!(error = %e.message, repo = %name, "post-push sync_out failed");
+                return text_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "push received locally but failed to persist to storage; retry the push\n",
+                );
+            }
+            if let Some(mut m) = meta.clone() {
+                m.touch();
+                if let Err(e) = st.store.put_meta(&st.cfg.ostore_prefix, &m).await {
+                    tracing::warn!(error = %e.message, repo = %name, "meta touch failed after push");
+                }
+            }
+        }
+
+        let status = StatusCode::from_u16(cgi.status).unwrap_or(StatusCode::OK);
+        let mut builder = Response::builder().status(status);
+        for (k, v) in &cgi.headers {
+            let lk = k.to_ascii_lowercase();
+            if lk == "status" || lk == "content-length" {
+                continue;
+            }
+            if let (Ok(hn), Ok(hv)) = (
+                axum::http::HeaderName::from_bytes(k.as_bytes()),
+                HeaderValue::from_str(v),
+            ) {
+                builder = builder.header(hn, hv);
+            }
+        }
+        let file_meta = tokio::fs::metadata(&cgi.file).await.ok();
+        let total = file_meta.map(|m| m.len()).unwrap_or(0);
+        let body_len = total.saturating_sub(cgi.offset);
+        builder = builder.header(header::CONTENT_LENGTH, body_len);
+        let mut file = match tokio::fs::File::open(&cgi.file).await {
+            Ok(f) => f,
+            Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, "backend output missing\n"),
+        };
+        {
+            use tokio::io::AsyncSeekExt;
+            let _ = file.seek(std::io::SeekFrom::Start(cgi.offset)).await;
+        }
+        return builder
+            .body(Body::from_stream(tokio_util::io::ReaderStream::new(file)))
+            .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "bad response\n"));
+    }
+
+    // Read-only (upload-pack / dumb HTTP): stream the CGI output through.
+    match gitx::http_backend_stream(
         &st.cfg.git_bin,
         &st.cfg.cache_root,
         &name,
@@ -1257,63 +1350,30 @@ pub async fn fallback(
     )
     .await
     {
-        Ok(c) => c,
-        Err(e) => {
-            tracing::error!(error = %e.message, repo = %name, "http-backend failed");
-            return text_response(StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n");
-        }
-    };
-
-    // Push durability: gc + sync back to ostore BEFORE answering, so a
-    // successful push response means the new refs are stored in ostore.
-    if is_receive && method == Method::POST {
-        if let Err(e) = gitx::gc_bare(&st.cfg.git_bin, &bare).await {
-            tracing::warn!(error = %e.message, repo = %name, "post-push gc failed (continuing)");
-        }
-        if let Err(e) = st.sync.sync_out(&name).await {
-            tracing::error!(error = %e.message, repo = %name, "post-push sync_out failed");
-            return text_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "push received locally but failed to persist to storage; retry the push\n",
-            );
-        }
-        if let Some(mut m) = meta.clone() {
-            m.touch();
-            if let Err(e) = st.store.put_meta(&st.cfg.ostore_prefix, &m).await {
-                tracing::warn!(error = %e.message, repo = %name, "meta touch failed after push");
+        Ok((status_code, hdrs, stream_body)) => {
+            let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
+            let mut builder = Response::builder().status(status);
+            for (k, v) in &hdrs {
+                let lk = k.to_ascii_lowercase();
+                if lk == "status" || lk == "content-length" {
+                    continue;
+                }
+                if let (Ok(hn), Ok(hv)) = (
+                    axum::http::HeaderName::from_bytes(k.as_bytes()),
+                    HeaderValue::from_str(v),
+                ) {
+                    builder = builder.header(hn, hv);
+                }
             }
+            builder
+                .body(stream_body)
+                .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "bad response\n"))
+        }
+        Err(e) => {
+            tracing::error!(error = %e.message, repo = %name, "http-backend (stream) failed");
+            text_response(StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n")
         }
     }
-
-    let status = StatusCode::from_u16(cgi.status).unwrap_or(StatusCode::OK);
-    let mut builder = Response::builder().status(status);
-    for (k, v) in &cgi.headers {
-        let lk = k.to_ascii_lowercase();
-        if lk == "status" || lk == "content-length" {
-            continue;
-        }
-        if let (Ok(hn), Ok(hv)) = (
-            axum::http::HeaderName::from_bytes(k.as_bytes()),
-            HeaderValue::from_str(v),
-        ) {
-            builder = builder.header(hn, hv);
-        }
-    }
-    let file_meta = tokio::fs::metadata(&cgi.file).await.ok();
-    let total = file_meta.map(|m| m.len()).unwrap_or(0);
-    let body_len = total.saturating_sub(cgi.offset);
-    builder = builder.header(header::CONTENT_LENGTH, body_len);
-    let mut file = match tokio::fs::File::open(&cgi.file).await {
-        Ok(f) => f,
-        Err(_) => return text_response(StatusCode::INTERNAL_SERVER_ERROR, "backend output missing\n"),
-    };
-    {
-        use tokio::io::AsyncSeekExt;
-        let _ = file.seek(std::io::SeekFrom::Start(cgi.offset)).await;
-    }
-    builder
-        .body(Body::from_stream(tokio_util::io::ReaderStream::new(file)))
-        .unwrap_or_else(|_| text_response(StatusCode::INTERNAL_SERVER_ERROR, "bad response\n"))
 }
 
 #[cfg(test)]
