@@ -590,6 +590,51 @@ pub async fn create_bare(git_bin: &str, bare: &Path, initial_branch: &str) -> Ap
     Ok(())
 }
 
+/// Guard rail: a shallow client cannot reach a ref that receive-pack would
+/// reject anyway; refusing the whole push only wastes the client's upload.
+/// Reading the current value first keeps this idempotent and cheaper than an
+/// unconditional `git config` write on every push.
+async fn config_get(git_bin: &str, bare: &Path, key: &str) -> Option<String> {
+    let out = exec(git_bin, &bare_args(bare, &["config", "--get", key]), 4096, 10)
+        .await
+        .ok()?;
+    if !out.success {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+/// Ensure the server-side receive policy for `bare`. Called for every push so
+/// pre-existing repos pick the policy up without a migration.
+pub async fn ensure_receive_config(
+    git_bin: &str,
+    bare: &Path,
+    accept_shallow: bool,
+    deny_non_ff: bool,
+) -> ApiResult<()> {
+    let want_shallow = if accept_shallow { "true" } else { "false" };
+    if config_get(git_bin, bare, "receive.shallowupdate").await.as_deref() != Some(want_shallow) {
+        git_ok(
+            git_bin,
+            &bare_args(bare, &["config", "receive.shallowupdate", want_shallow]),
+        )
+        .await?;
+    }
+    let want_ff = if deny_non_ff { "true" } else { "false" };
+    if config_get(git_bin, bare, "receive.denyNonFastForwards")
+        .await
+        .as_deref()
+        != Some(want_ff)
+    {
+        git_ok(
+            git_bin,
+            &bare_args(bare, &["config", "receive.denyNonFastForwards", want_ff]),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub async fn gc_bare(git_bin: &str, bare: &Path) -> ApiResult<()> {
     let out = exec(
         git_bin,

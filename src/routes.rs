@@ -521,6 +521,13 @@ pub async fn create_repo(
         let _ = tokio::fs::remove_dir_all(&bare).await;
     }
     gitx::create_bare(&st.cfg.git_bin, &bare, &default_branch).await?;
+    gitx::ensure_receive_config(
+        &st.cfg.git_bin,
+        &bare,
+        st.cfg.accept_shallow_push,
+        st.cfg.deny_non_fast_forward,
+    )
+    .await?;
     st.sync.sync_out(&name).await?;
     let mut meta = RepoMeta::new(
         &name,
@@ -970,6 +977,13 @@ pub async fn import_repo(
     }
     gitx::import_clone(&st.cfg.git_bin, &req.url, &bare).await?;
     gitx::ensure_head(&st.cfg.git_bin, &bare).await?;
+    gitx::ensure_receive_config(
+        &st.cfg.git_bin,
+        &bare,
+        st.cfg.accept_shallow_push,
+        st.cfg.deny_non_fast_forward,
+    )
+    .await?;
     let refs = gitx::refs_json(&st.cfg.git_bin, &bare).await?;
     let default_branch = refs["default_branch"].as_str().unwrap_or("main").to_string();
     st.sync.sync_out(&name).await?;
@@ -1273,6 +1287,17 @@ pub async fn fallback(
     // flows straight through, so large clones never wait for whole-pack
     // generation behind a proxy/tunnel timeout.
     if is_receive {
+        // Apply the receive policy to repos that predate it.
+        if let Err(e) = gitx::ensure_receive_config(
+            &st.cfg.git_bin,
+            &bare,
+            st.cfg.accept_shallow_push,
+            st.cfg.deny_non_fast_forward,
+        )
+        .await
+        {
+            tracing::warn!(error = %e.message, repo = %name, "receive config not applied");
+        }
         let cgi = match gitx::http_backend(
             &st.cfg.git_bin,
             &st.cfg.cache_root,

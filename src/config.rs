@@ -45,6 +45,16 @@ pub struct Config {
     /// OGIT_DISABLE_STATIC_TOKEN=1 rejects the static OGIT_TOKEN entirely;
     /// OTP-issued sessions are then the only client credential.
     pub disable_static_token: bool,
+    /// OGIT_ACCEPT_SHALLOW_PUSH (default 1): allow `git receive-pack` to
+    /// accept a push from a shallow client. Rejecting it does not protect the
+    /// data (the client has no more history to send) — it only throws away the
+    /// uploaded pack and fails every affected ref. With this on, the mirror
+    /// records the cut points in its own `shallow` file and reports
+    /// `shallow: true` in /api/repos/{name}/health plus push metrics.
+    pub accept_shallow_push: bool,
+    /// OGIT_DENY_NON_FAST_FORWARD (default 0): set
+    /// `receive.denyNonFastForwards` so a force push is refused server-side.
+    pub deny_non_fast_forward: bool,
 }
 
 /// Default TOTP secret location: $OGIT_TOTP_SECRET_FILE, else
@@ -116,6 +126,14 @@ impl Config {
             env::var("OGIT_DISABLE_STATIC_TOKEN").as_deref(),
             Ok("1") | Ok("true")
         );
+        let accept_shallow_push = !matches!(
+            env::var("OGIT_ACCEPT_SHALLOW_PUSH").as_deref(),
+            Ok("0") | Ok("false") | Ok("no")
+        );
+        let deny_non_fast_forward = matches!(
+            env::var("OGIT_DENY_NON_FAST_FORWARD").as_deref(),
+            Ok("1") | Ok("true")
+        );
         Ok(Self {
             host,
             port,
@@ -137,6 +155,8 @@ impl Config {
             totp_secret_file,
             auto_gc_max_bytes,
             disable_static_token,
+            accept_shallow_push,
+            deny_non_fast_forward,
         })
     }
 }
