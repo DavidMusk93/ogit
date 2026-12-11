@@ -1,0 +1,13 @@
+[Unit]
+Description=ogit git hosting over ostore
+After=network.target
+
+[Service]
+EnvironmentFile=/etc/ogit.env
+ExecStart=/usr/local/bin/ogit
+Restart=on-failure
+RestartSec=3
+User=root
+
+[Install]
+WantedBy=multi-user.target

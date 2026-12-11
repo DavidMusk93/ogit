@@ -1,0 +1,1072 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>ogit — git over ostore</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230071E3' stroke-width='2'><circle cx='6' cy='6' r='3'/><circle cx='6' cy='18' r='3'/><circle cx='18' cy='8' r='3'/><path d='M6 9v6M18 11c0 5-6 4-9 5'/></svg>">
+<style>
+:root{
+  --bg:#F5F5F7; --card:#FFFFFF; --card-border:rgba(0,0,0,.08);
+  --ink:#1D1D1F; --ink2:#6E6E73; --ink3:#AEAEB2;
+  --accent:#0071E3; --accent-hover:#0077ED; --accent-soft:rgba(0,113,227,.08);
+  --success:#248A3D; --success-bg:rgba(52,199,89,.14);
+  --warning:#B25000; --warning-bg:rgba(255,149,0,.14);
+  --danger:#D70015; --danger-bg:rgba(255,59,48,.10);
+  --radius-sm:8px; --radius-md:14px; --radius-lg:20px; --radius-pill:980px;
+  --control-h:32px;
+  --shadow-md:0 4px 16px rgba(0,0,0,.05); --shadow-lg:0 12px 36px rgba(0,0,0,.08);
+  --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",sans-serif;
+  --font-mono:ui-monospace,"SF Mono",Menlo,Monaco,Consolas,monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%}
+body{font-family:var(--font-sans);background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased}
+button,.btn,input,select,textarea{font-family:inherit}
+button,.btn{-webkit-appearance:none;appearance:none;touch-action:manipulation;cursor:pointer}
+a{color:var(--accent);text-decoration:none}
+a:hover{text-decoration:underline}
+
+/* header */
+.topbar{position:sticky;top:0;z-index:40;background:rgba(245,245,247,.82);backdrop-filter:saturate(1.6) blur(14px);border-bottom:1px solid var(--card-border)}
+.topbar-in{max-width:1080px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.logo{display:flex;align-items:center;gap:9px;color:var(--ink);font-weight:700;font-size:19px;letter-spacing:-.02em}
+.logo:hover{text-decoration:none}
+.logo svg{flex:none}
+.logo .tag{font-weight:400;font-size:12px;color:var(--ink2);margin-left:2px}
+.topbar .spacer{flex:1}
+.search-input{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:rgba(255,255,255,.7);padding:0 14px;width:200px;font-size:13px;color:var(--ink);outline:none}
+.search-input:focus{border-color:var(--accent);background:#fff}
+.btn{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;color:var(--ink);padding:0 16px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px;transition:background .15s,color .15s,border-color .15s}
+.btn:hover{background:rgba(0,0,0,.03)}
+.btn.primary{background:var(--accent);border-color:transparent;color:#fff}
+.btn.primary:hover{background:var(--accent-hover)}
+.btn.danger{background:#fff;color:var(--danger);border-color:rgba(255,59,48,.35)}
+.btn.danger:hover{background:var(--danger-bg)}
+.btn.small{height:26px;padding:0 11px;font-size:12px}
+.btn:disabled{opacity:.5;cursor:default}
+.btn.authed{color:var(--success);border-color:rgba(52,199,89,.4)}
+
+/* layout */
+.wrap{max-width:1080px;width:100%;margin:0 auto;padding:22px 20px 60px;flex:1}
+.card{background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-lg);box-shadow:var(--shadow-md)}
+.muted{color:var(--ink2)} .small{font-size:12px} .tiny{font-size:11px}
+.pill{display:inline-flex;align-items:center;height:20px;padding:0 8px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;letter-spacing:.01em}
+.pill.public{background:var(--success-bg);color:var(--success)}
+.pill.private{background:var(--warning-bg);color:var(--warning)}
+.pill.branch{background:var(--accent-soft);color:var(--accent);font-family:var(--font-mono);font-weight:500}
+.spacer{flex:1}
+.rowline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+
+/* repo list */
+.repo-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-bottom:1px solid rgba(0,0,0,.05)}
+.repo-row:last-child{border-bottom:none}
+.repo-row:hover{background:rgba(0,0,0,.015)}
+.repo-ico{width:38px;height:38px;flex:none;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;color:var(--accent)}
+.repo-name{font-size:16px;font-weight:600}
+.repo-desc{font-size:13px;color:var(--ink2);margin-top:1px}
+.repo-meta{margin-left:auto;text-align:right;font-size:12px;color:var(--ink3);flex:none}
+.icon-btn{width:28px;height:28px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink2);display:inline-flex;align-items:center;justify-content:center;flex:none}
+.icon-btn:hover{background:rgba(0,0,0,.05);color:var(--ink)}
+
+/* repo header */
+.repo-head{margin-bottom:14px}
+.repo-title{font-size:24px;font-weight:700;letter-spacing:-.02em;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.clone-box{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
+.clone-input{flex:1;min-width:280px;height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;padding:0 16px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink)}
+.tabs{display:flex;gap:4px;margin-top:16px;border-bottom:1px solid var(--card-border)}
+.tab{height:36px;padding:0 16px;border:none;background:none;font-size:14px;font-weight:500;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px}
+.tab:hover{color:var(--ink)}
+.tab.active{color:var(--ink);border-bottom-color:var(--accent)}
+
+/* file table */
+.commit-bar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-md);padding:10px 16px;margin-bottom:12px;font-size:13px}
+.avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#0071E3,#42A5F5);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:none}
+.mono{font-family:var(--font-mono);font-size:12px}
+table.files{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--card-border);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-md)}
+table.files td{padding:9px 16px;border-bottom:1px solid rgba(0,0,0,.05);font-size:14px;vertical-align:middle}
+table.files tr:last-child td{border-bottom:none}
+table.files tr.data:hover td{background:rgba(0,0,0,.02)}
+.fname a{color:var(--ink);font-weight:500}
+.fname a:hover{color:var(--accent);text-decoration:none}
+.fsize{text-align:right;color:var(--ink3);font-size:12px;width:110px}
+.ficon{width:20px;text-align:center;color:var(--ink3)}
+.crumb{font-size:14px;margin:4px 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+select.branchsel{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--card-border);background:#fff;padding:0 12px;font-size:13px;font-family:var(--font-mono);max-width:240px}
+
+/* README / markdown-lite */
+.readme{margin-top:16px;padding:26px 30px}
+.readme h1{font-size:24px;border-bottom:1px solid rgba(0,0,0,.08);padding-bottom:10px;margin:6px 0 14px}
+.readme h2{font-size:19px;border-bottom:1px solid rgba(0,0,0,.08);padding-bottom:6px;margin:22px 0 10px}
+.readme h3{font-size:15px;margin:18px 0 8px}
+.readme h4{font-size:14px;margin:14px 0 6px}
+.readme p{font-size:14px;line-height:1.65;margin:10px 0}
+.readme ul,.readme ol{margin:10px 0 10px 24px;font-size:14px;line-height:1.65}
+.readme blockquote{border-left:3px solid var(--accent);background:var(--accent-soft);padding:8px 14px;margin:12px 0;border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:14px}
+.readme code{font-family:var(--font-mono);font-size:12px;background:rgba(0,0,0,.06);border-radius:5px;padding:1px 5px}
+.readme pre{background:#1D1D1F;color:#F5F5F7;border-radius:var(--radius-md);padding:16px 18px;overflow-x:auto;margin:12px 0}
+.readme pre code{background:none;color:inherit;padding:0;font-size:12.5px;line-height:1.55}
+.readme hr{border:none;border-top:1px solid rgba(0,0,0,.1);margin:20px 0}
+.readme img{max-width:100%;border-radius:var(--radius-sm)}
+.readme table{border-collapse:collapse;margin:12px 0;font-size:13px}
+.readme th,.readme td{border:1px solid rgba(0,0,0,.1);padding:6px 12px}
+
+/* blob */
+.blob-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid rgba(0,0,0,.06);font-size:13px;flex-wrap:wrap}
+.codeview{overflow-x:auto;font-family:var(--font-mono);font-size:12.5px;line-height:1.6}
+.codeview table{border-collapse:collapse;width:100%}
+.codeview td{padding:0 12px;vertical-align:top;white-space:pre}
+.codeview td.ln{text-align:right;color:var(--ink3);user-select:none;width:52px;background:rgba(0,0,0,.025);border-right:1px solid rgba(0,0,0,.05)}
+.codeview tr:hover td{background:rgba(0,113,227,.045)}
+
+/* commits */
+.commit-row{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid rgba(0,0,0,.05)}
+.commit-row:last-child{border-bottom:none}
+.commit-row:hover{background:rgba(0,0,0,.015)}
+.commit-subj{font-weight:600;font-size:15px;color:var(--ink)}
+.commit-subj:hover{color:var(--accent);text-decoration:none}
+.sha-chip{font-family:var(--font-mono);font-size:11.5px;background:rgba(0,0,0,.05);border-radius:6px;padding:3px 8px;color:var(--ink2);cursor:pointer;border:1px solid transparent}
+.sha-chip:hover{color:var(--accent);border-color:var(--accent-soft)}
+
+/* diff */
+.diff{font-family:var(--font-mono);font-size:12px;line-height:1.55;overflow-x:auto}
+.diff .ln-add{background:rgba(52,199,89,.12)}
+.diff .ln-del{background:rgba(255,59,48,.10)}
+.diff .ln-hunk{background:var(--accent-soft);color:var(--accent)}
+.diff .ln-meta{color:var(--ink3)}
+.diff td{padding:0 12px;white-space:pre;vertical-align:top}
+.diff td.ln{text-align:right;color:var(--ink3);user-select:none;width:48px;background:rgba(0,0,0,.025)}
+.patch-box{border:1px solid var(--card-border);border-radius:var(--radius-md);overflow:hidden;background:#fff}
+.patch-head{background:rgba(0,0,0,.03);padding:9px 16px;font-size:12.5px;border-bottom:1px solid rgba(0,0,0,.05)}
+
+/* modals */
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.32);backdrop-filter:blur(3px);z-index:80;display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;overflow-y:auto}
+.modal{background:#fff;border-radius:var(--radius-lg);box-shadow:var(--shadow-lg);width:100%;max-width:520px;padding:26px 28px}
+.modal h2{font-size:20px;font-weight:700;letter-spacing:-.01em;margin-bottom:4px}
+.modal .sub{font-size:13px;color:var(--ink2);margin-bottom:18px}
+.field{margin-bottom:14px}
+.field label{display:block;font-size:13px;font-weight:600;margin-bottom:6px}
+.field .hint{font-size:12px;color:var(--ink3);margin-top:5px;font-weight:400}
+.inp,textarea.inp{width:100%;border:1px solid var(--card-border);border-radius:10px;padding:9px 12px;font-size:14px;color:var(--ink);background:#fff;outline:none}
+.inp:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
+select.inp{height:38px}
+.modal-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:20px}
+.dropzone{border:2px dashed rgba(0,0,0,.18);border-radius:var(--radius-md);padding:22px;text-align:center;color:var(--ink2);font-size:13px;cursor:pointer;transition:border-color .15s,background .15s}
+.dropzone:hover,.dropzone.drag{border-color:var(--accent);background:var(--accent-soft);color:var(--ink)}
+.up-file{display:flex;align-items:center;gap:8px;font-size:13px;padding:6px 2px;border-bottom:1px solid rgba(0,0,0,.05)}
+.chk{display:flex;align-items:center;gap:9px;font-size:14px;cursor:pointer}
+.chk input{width:17px;height:17px;accent-color:var(--accent)}
+
+/* settings */
+.set-card{padding:22px 24px;margin-bottom:16px}
+.set-card h3{font-size:16px;margin-bottom:4px}
+.set-card .sub{font-size:13px;color:var(--ink2);margin-bottom:16px}
+.danger-zone{border-color:rgba(255,59,48,.3)}
+.danger-zone h3{color:var(--danger)}
+
+/* empty / loading / error */
+.empty{padding:56px 24px;text-align:center;color:var(--ink2)}
+.empty .big{font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px}
+.skel{height:70px;border-bottom:1px solid rgba(0,0,0,.05);background:linear-gradient(90deg,transparent,rgba(0,0,0,.03),transparent);background-size:200% 100%;animation:shim 1.4s infinite}
+@keyframes shim{0%{background-position:200% 0}100%{background-position:-200% 0}}
+.banner{border-radius:var(--radius-md);padding:13px 18px;font-size:13.5px;margin-bottom:14px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.banner.err{background:var(--danger-bg);color:var(--danger);border:1px solid rgba(255,59,48,.3)}
+.banner.info{background:var(--accent-soft);color:var(--ink);border:1px solid var(--accent-soft)}
+.banner.warn{background:var(--warning-bg);color:var(--warning);border:1px solid rgba(255,149,0,.35)}
+
+/* toast */
+#toasts{position:fixed;bottom:22px;left:50%;transform:translateX(-50%);z-index:120;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none}
+.toast{background:#1D1D1F;color:#fff;border-radius:var(--radius-pill);padding:10px 20px;font-size:13.5px;box-shadow:var(--shadow-lg);opacity:0;transform:translateY(8px);transition:opacity .2s,transform .2s;max-width:88vw}
+.toast.show{opacity:1;transform:none}
+.toast.err{background:var(--danger)}
+
+footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
+.spin{display:inline-block;width:14px;height:14px;border:2px solid rgba(0,0,0,.15);border-top-color:var(--accent);border-radius:50%;animation:sp .7s linear infinite;vertical-align:-2px}
+@keyframes sp{to{transform:rotate(360deg)}}
+
+@media (max-width:640px){
+  .search-input{width:130px}
+  .repo-meta{display:none}
+  .readme{padding:20px 18px}
+  .wrap{padding:16px 12px 50px}
+  .topbar-in{padding:10px 12px}
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <a class="logo" href="#" data-nav="home">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#0071E3" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11c0 5-6 4-9 5"/></svg>
+      ogit<span class="tag">git over ostore</span>
+    </a>
+    <div class="spacer"></div>
+    <input class="search-input" id="search" type="search" placeholder="Search repositories…" autocomplete="off">
+    <button class="btn" id="token-btn" title="Access token"></button>
+    <button class="btn" id="import-btn">Import</button>
+    <button class="btn primary" id="new-btn">New repository</button>
+  </div>
+</header>
+<div class="wrap" id="app"></div>
+<footer>ogit · bare repositories stored as ostore objects · <span id="foot-ver"></span></footer>
+<div id="toasts"></div>
+<div id="modal-root"></div>
+
+<script>
+"use strict";
+const BASE = (location.pathname === "/git" || location.pathname.startsWith("/git/")) ? "/git" : "";
+const API = BASE + "/api";
+const app = document.getElementById("app");
+const searchEl = document.getElementById("search");
+let state = {
+  authed: false,
+  repos: null,
+  filter: "",
+  detail: null,      // current repo detail
+  route: null,
+  uploadFiles: [],
+};
+
+const $ = (s, r=document) => r.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const seg = s => String(s).split("/").map(encodeURIComponent).join("/");
+const token = () => localStorage.getItem("ogit_token") || "";
+function toast(msg, isErr){
+  const t = document.createElement("div");
+  t.className = "toast" + (isErr ? " err" : "");
+  t.textContent = msg;
+  $("#toasts").appendChild(t);
+  requestAnimationFrame(()=>t.classList.add("show"));
+  setTimeout(()=>{ t.classList.remove("show"); setTimeout(()=>t.remove(), 250); }, 3400);
+}
+function fmtSize(n){
+  if (n == null) return "—";
+  if (n < 1024) return n + " B";
+  const u = ["KB","MB","GB","TB"]; let v = n/1024, i = 0;
+  while (v >= 1024 && i < u.length-1){ v/=1024; i++; }
+  return v.toFixed(v >= 100 ? 0 : 1) + " " + u[i];
+}
+function ago(iso){
+  if (!iso) return "";
+  const s = (Date.now() - new Date(iso).getTime())/1000;
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s/60) + "m ago";
+  if (s < 86400) return Math.floor(s/3600) + "h ago";
+  if (s < 2592000) return Math.floor(s/86400) + "d ago";
+  if (s < 31536000) return Math.floor(s/2592000) + "mo ago";
+  return Math.floor(s/31536000) + "y ago";
+}
+function fmtDate(iso){
+  if (!iso) return "";
+  const d = new Date(iso);
+  return d.toLocaleString(undefined,{dateStyle:"medium",timeStyle:"short"});
+}
+async function api(path, opts={}){
+  const headers = Object.assign({}, opts.headers || {});
+  const t = token();
+  if (t) headers["Authorization"] = "Bearer " + t;
+  const res = await fetch(API + path, Object.assign({}, opts, {headers}));
+  let data = null;
+  const txt = await res.text();
+  try { data = JSON.parse(txt); } catch(e) { data = {error: txt || res.statusText}; }
+  if (!res.ok){
+    const err = new Error(data.error || ("HTTP " + res.status));
+    err.status = res.status; err.code = data.code;
+    err.body = data;
+    throw err;
+  }
+  return data;
+}
+async function refreshAuth(){
+  try { const w = await api("/whoami"); state.authed = !!w.authed; }
+  catch(e){ state.authed = false; }
+  renderTokenBtn();
+}
+function renderTokenBtn(){
+  const b = $("#token-btn");
+  if (state.authed){
+    b.classList.add("authed");
+    b.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> Token saved';
+  } else {
+    b.classList.remove("authed");
+    b.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor"/></svg> Enter token';
+  }
+}
+function navigate(url){
+  history.pushState(null, "", url);
+  render();
+}
+function cloneUrl(name, withCreds){
+  const origin = location.origin;
+  const path = BASE + "/" + name + ".git";
+  if (withCreds && token()){
+    return origin.replace("//", "//ogit:" + token() + "@") + path;
+  }
+  return origin + path;
+}
+
+// ---------------------------------------------------------------- markdown-lite
+function mdInline(escaped){
+  const codes = [];
+  let s = escaped.replace(/`([^`]+)`/g, (m,c)=>{ codes.push(c); return "\u0001" + (codes.length-1) + "\u0002"; });
+  s = s.replace(/!\[([^\]]*)\]\((https?:[^)\s]+)\)/g, '<img alt="$1" src="$2" loading="lazy">');
+  s = s.replace(/\[([^\]]+)\]\((https?:[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
+  s = s.replace(/\u0001(\d+)\u0002/g, (m,i)=>"<code>" + codes[Number(i)] + "</code>");
+  return s;
+}
+function renderMarkdown(src){
+  const lines = esc(src).split("\n");
+  const out = [];
+  let i = 0, list = null, para = [];
+  const closePara = ()=>{ if (para.length){ out.push("<p>" + mdInline(para.join(" ")) + "</p>"); para = []; } };
+  const closeList = ()=>{ if (list){ out.push(list==="ul" ? "</ul>" : "</ol>"); list = null; } };
+  while (i < lines.length){
+    const line = lines[i];
+    if (line.startsWith("```")){
+      closePara(); closeList();
+      const buf = [];
+      i++;
+      while (i < lines.length && !lines[i].startsWith("```")){ buf.push(lines[i]); i++; }
+      i++;
+      out.push("<pre><code>" + buf.join("\n") + "</code></pre>");
+      continue;
+    }
+    const h = line.match(/^(#{1,4})\s+(.*)$/);
+    if (h){ closePara(); closeList(); const n = h[1].length + 1; out.push("<h"+n+">"+mdInline(h[2])+"</h"+n+">"); i++; continue; }
+    if (/^\s*(-{3,}|\*{3,})\s*$/.test(line)){ closePara(); closeList(); out.push("<hr>"); i++; continue; }
+    if (/^\s*&gt;\s?/.test(line)){ closePara(); closeList(); const q = []; while (i<lines.length && /^\s*&gt;\s?/.test(lines[i])){ q.push(lines[i].replace(/^\s*&gt;\s?/,"")); i++; } out.push("<blockquote>"+mdInline(q.join(" "))+"</blockquote>"); continue; }
+    const ul = line.match(/^\s*[-*]\s+(.*)$/);
+    const ol = line.match(/^\s*\d+\.\s+(.*)$/);
+    if (ul || ol){
+      closePara();
+      const kind = ul ? "ul" : "ol";
+      if (list !== kind){ closeList(); out.push("<"+kind+">"); list = kind; }
+      out.push("<li>"+mdInline((ul||ol)[1])+"</li>"); i++; continue;
+    }
+    // table (simple GFM): header row followed by --- separator
+    if (/^\s*\|.*\|\s*$/.test(line) && i+1 < lines.length && /^\s*\|?[\s:|-]+\|[\s:|-]*$/.test(lines[i+1]) && lines[i+1].includes("-")){
+      closePara(); closeList();
+      const cells = r => r.trim().replace(/^\|/,"").replace(/\|$/,"").split("|").map(c=>c.trim());
+      let html = "<table><thead><tr>" + cells(line).map(c=>"<th>"+mdInline(c)+"</th>").join("") + "</tr></thead><tbody>";
+      i += 2;
+      while (i < lines.length && /^\s*\|.*\|\s*$/.test(lines[i])){ html += "<tr>" + cells(lines[i]).map(c=>"<td>"+mdInline(c)+"</td>").join("") + "</tr>"; i++; }
+      out.push(html + "</tbody></table>");
+      continue;
+    }
+    if (line.trim() === ""){ closePara(); closeList(); i++; continue; }
+    closeList();
+    para.push(line);
+    i++;
+  }
+  closePara(); closeList();
+  return out.join("\n");
+}
+
+// ------------------------------------------------------------------- icons
+function fileIcon(name, type){
+  if (type === "tree") return '<svg width="16" height="16" viewBox="0 0 24 24" fill="rgba(0,113,227,.85)"><path d="M3 5a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  if (type === "commit") return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#6E6E73" stroke-width="2"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="8" r="3"/><path d="M6 9v6M18 11c0 5-6 4-9 5"/></svg>';
+  const ext = (name.split(".").pop() || "").toLowerCase();
+  const colors = {md:"#0071E3",txt:"#6E6E73",rs:"#DE6B1E",py:"#2E7D32",js:"#B79A00",ts:"#3178C6",json:"#B25000",png:"#8E44AD",jpg:"#8E44AD",jpeg:"#8E44AD",gif:"#8E44AD",svg:"#8E44AD",mp4:"#333",zip:"#6E6E73",toml:"#A4262C",yaml:"#CB171E",yml:"#CB171E",sh:"#248A3D",c:"#555",cpp:"#555",go:"#00ADD8",html:"#E34C26",css:"#0277BD"};
+  const col = colors[ext] || "#AEAEB2";
+  return '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="'+col+'" stroke-width="2"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/></svg>';
+}
+function avatar(name){
+  const init = (name || "?").trim().charAt(0).toUpperCase() || "?";
+  return '<span class="avatar" title="'+esc(name)+'">'+esc(init)+'</span>';
+}
+
+// ------------------------------------------------------------------- routing
+function parseRoute(){
+  let p = location.pathname;
+  if (BASE && p.startsWith(BASE)) p = p.slice(BASE.length);
+  const segs = p.split("/").filter(s => s.length > 0).map(s => { try { return decodeURIComponent(s); } catch(e){ return s; } });
+  if (segs.length === 0) return {view:"list"};
+  const name = segs[0];
+  if (segs.length === 1) return {view:"code", name, rest: []};
+  const kind = segs[1];
+  if (kind === "tree" || kind === "blob") return {view:kind, name, rest: segs.slice(2)};
+  if (kind === "commits") return {view:"commits", name, rest: segs.slice(2)};
+  if (kind === "commit" && segs[2]) return {view:"commit", name, sha: segs[2]};
+  if (kind === "settings") return {view:"settings", name};
+  return {view:"code", name, rest: []};
+}
+function repoUrl(name, sub){ return BASE + "/" + encodeURIComponent(name) + (sub ? "/" + sub : ""); }
+function treeUrl(name, branch, path){
+  return repoUrl(name, "tree/" + seg(branch) + (path ? "/" + seg(path) : ""));
+}
+function blobUrl(name, branch, path){
+  return repoUrl(name, "blob/" + seg(branch) + "/" + seg(path));
+}
+// Split rest segments into {branch, path} using known branches (longest match).
+function resolveBranchRest(detail, rest){
+  if (!rest || rest.length === 0){
+    return {branch: detail.default_branch || "HEAD", path: ""};
+  }
+  const joined = rest.join("/");
+  const names = [];
+  (detail.branches||[]).forEach(b=>names.push(b.name));
+  (detail.tags||[]).forEach(t=>names.push(t.name));
+  if (detail.default_branch) names.push(detail.default_branch);
+  names.sort((a,b)=>b.length-a.length);
+  for (const n of names){
+    if (joined === n) return {branch:n, path:""};
+    if (joined.startsWith(n + "/")) return {branch:n, path: joined.slice(n.length+1)};
+  }
+  return {branch: rest[0], path: rest.slice(1).join("/")};
+}
+
+// ------------------------------------------------------------------- shell views
+function skeleton(rows){
+  return '<div class="card">' + '<div class="skel"></div>'.repeat(rows||5) + "</div>";
+}
+function errorBanner(err, retryFn){
+  const locked = err.status === 401;
+  return '<div class="banner ' + (locked ? "warn" : "err") + '"><span>' + esc(err.message || "Request failed") + "</span>" +
+    (locked ? '<button class="btn small" onclick="openTokenModal()">Enter token</button>' : "") +
+    (retryFn ? '<button class="btn small" onclick="window.__retry && window.__retry()">Retry</button>' : "") +
+    "</div>";
+}
+function bindNav(rootEl){
+  rootEl.querySelectorAll("[data-nav]").forEach(el=>{
+    el.addEventListener("click", e=>{
+      e.preventDefault();
+      navigate(el.getAttribute("href") || (BASE + "/"));
+    });
+  });
+}
+
+async function renderList(){
+  app.innerHTML = skeleton(5);
+  let data;
+  try {
+    data = await api("/repos");
+  } catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = errorBanner(e, true) + '<div class="card"><div class="empty"><div class="big">Could not load repositories</div><div>Check the server is reachable, then retry.</div></div></div>';
+    return;
+  }
+  state.repos = data.repos;
+  state.authed = !!data.authed;
+  renderTokenBtn();
+  const q = state.filter.toLowerCase();
+  const list = (data.repos||[]).filter(r => !q || r.name.toLowerCase().includes(q) || (r.description||"").toLowerCase().includes(q));
+  let html = "";
+  if (!state.authed){
+    html += '<div class="banner info"><span>Public repositories are shown. <button class="btn small" onclick="openTokenModal()">Enter token</button> to see private repos and enable push / upload.</span></div>';
+  }
+  if (list.length === 0){
+    html += '<div class="card"><div class="empty"><div class="big">' + (q ? "No repositories match your search" : "No repositories yet") + '</div>' +
+      '<div>' + (state.authed ? 'Create one, import a mirror, or push an existing repo with <span class="mono">git push</span>.' : 'Public repositories will appear here.') + "</div>" +
+      (state.authed ? '<div style="margin-top:16px"><button class="btn primary" onclick="openCreateModal()">New repository</button></div>' : "") +
+      "</div></div>";
+  } else {
+    html += '<div class="card">' + list.map(r => `
+      <div class="repo-row">
+        <div class="repo-ico"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4a2 2 0 0 1 2-2h12v20l-3-1.5L12 22l-3-1.5L6 22H4z"/></svg></div>
+        <div style="min-width:0">
+          <div class="rowline"><a class="repo-name" href="${repoUrl(r.name)}" data-nav>${esc(r.name)}</a><span class="pill ${esc(r.visibility)}">${esc(r.visibility)}</span></div>
+          <div class="repo-desc">${esc(r.description || "No description")}</div>
+        </div>
+        <div class="repo-meta">
+          <div>${fmtSize(r.size_bytes)} · updated ${esc(ago(r.updated_at))}</div>
+          <div class="tiny" title="${esc(fmtDate(r.updated_at))}">${esc(fmtDate(r.created_at))}</div>
+        </div>
+        <button class="icon-btn" title="Copy clone URL" data-copy="${esc(cloneUrl(r.name))}"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>
+      </div>`).join("") + "</div>";
+  }
+  app.innerHTML = html;
+  bindNav(app);
+  app.querySelectorAll("[data-copy]").forEach(b=>b.addEventListener("click", ()=>{
+    navigator.clipboard.writeText(b.getAttribute("data-copy")).then(()=>toast("Clone URL copied")).catch(()=>toast("Copy failed", true));
+  }));
+}
+
+function repoHeader(detail, tab){
+  const name = detail.name;
+  let html = `<div class="repo-head">
+    <div class="rowline">
+      <span class="repo-ico" style="width:34px;height:34px"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4a2 2 0 0 1 2-2h12v20l-3-1.5L12 22l-3-1.5L6 22H4z"/></svg></span>
+      <span class="repo-title"><a href="${repoUrl(name)}" data-nav>${esc(name)}</a></span>
+      <span class="pill ${esc(detail.visibility)}">${esc(detail.visibility)}</span>
+      <div class="spacer"></div>
+      ${state.authed ? `<button class="btn" id="upload-open">Upload files</button>` : ""}
+    </div>
+    ${detail.description ? `<div class="muted" style="margin-top:8px;font-size:14px">${esc(detail.description)}</div>` : ""}
+    <div class="clone-box">
+      <input class="clone-input" id="clone-url" readonly value="${esc(cloneUrl(name))}" onclick="this.select()">
+      <button class="btn small" id="clone-copy">Copy</button>
+      <label class="chk small muted"><input type="checkbox" id="clone-creds"> with token (private push/clone)</label>
+    </div>
+    <div class="tabs">
+      <button class="tab ${tab==="code"||tab==="blob"?"active":""}" data-tab="code">Code</button>
+      <button class="tab ${tab==="commits"||tab==="commit"?"active":""}" data-tab="commits">Commits</button>
+      <button class="tab ${tab==="settings"?"active":""}" data-tab="settings">Settings</button>
+    </div>
+  </div>`;
+  return html;
+}
+function wireRepoHeader(detail, route){
+  const name = detail.name;
+  const creds = $("#clone-creds");
+  const input = $("#clone-url");
+  if (creds && input){
+    creds.addEventListener("change", ()=>{ input.value = cloneUrl(name, creds.checked); });
+  }
+  const copy = $("#clone-copy");
+  if (copy && input) copy.addEventListener("click", ()=>navigator.clipboard.writeText(input.value).then(()=>toast("Clone URL copied")).catch(()=>toast("Copy failed", true)));
+  app.querySelectorAll("[data-tab]").forEach(t=>{
+    t.addEventListener("click", ()=>{
+      const tab = t.getAttribute("data-tab");
+      if (tab === "code") navigate(repoUrl(name));
+      else if (tab === "commits") navigate(repoUrl(name, "commits"));
+      else navigate(repoUrl(name, "settings"));
+    });
+  });
+  const up = $("#upload-open");
+  if (up) up.addEventListener("click", ()=>{
+    const cur = (route && (route.view==="tree"||route.view==="blob")) ? resolveBranchRest(detail, route.rest) : null;
+    openUploadModal(name, detail, cur ? cur.branch : detail.default_branch, cur ? cur.path : "");
+  });
+}
+function branchSelect(detail, current){
+  const opts = [];
+  const bs = detail.branches || [];
+  const ts = detail.tags || [];
+  if (bs.length) opts.push("<optgroup label=\"Branches\">" + bs.map(b=>`<option value="${esc(b.name)}" ${b.name===current?"selected":""}>${esc(b.name)}</option>`).join("") + "</optgroup>");
+  if (ts.length) opts.push("<optgroup label=\"Tags\">" + ts.map(t=>`<option value="${esc(t.name)}" ${t.name===current?"selected":""}>${esc(t.name)}</option>`).join("") + "</optgroup>");
+  if (!opts.length) opts.push(`<option value="${esc(current||"HEAD")}">${esc(current||"HEAD")}</option>`);
+  return `<select class="branchsel" id="branchsel">${opts.join("")}</select>`;
+}
+
+async function loadDetail(name){
+  const detail = await api("/repos/" + encodeURIComponent(name));
+  state.detail = detail;
+  return detail;
+}
+
+async function renderCode(route){
+  app.innerHTML = skeleton(6);
+  let detail;
+  try { detail = await loadDetail(route.name); }
+  catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = errorBanner(e, true);
+    return;
+  }
+  const {branch, path} = resolveBranchRest(detail, route.rest || []);
+  let tree;
+  try {
+    tree = await api("/repos/" + encodeURIComponent(route.name) + "/tree?ref=" + encodeURIComponent(branch) + "&path=" + encodeURIComponent(path));
+  } catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = repoHeader(detail, "code") + errorBanner(e, true);
+    bindNav(app); wireRepoHeader(detail, route);
+    return;
+  }
+  const head = detail.head_commit;
+  let html = repoHeader(detail, "code");
+  const crumbs = [path];
+  html += `<div class="rowline" style="margin-bottom:12px">
+    ${branchSelect(detail, branch)}
+    <span class="crumb" style="margin:0">
+      <a href="${repoUrl(detail.name)}" data-nav><strong>${esc(detail.name)}</strong></a>
+      ${path ? path.split("/").map((p,i,arr)=>{
+          const sub = arr.slice(0,i+1).join("/");
+          return '<span class="muted">/</span><a href="'+treeUrl(detail.name, branch, sub)+'" data-nav>'+esc(p)+"</a>";
+        }).join("") : ""}
+    </span>
+    <div class="spacer"></div>
+    <span class="muted small">${(tree.entries||[]).length} item${(tree.entries||[]).length===1?"":"s"}</span>
+  </div>`;
+  if (head && !path){
+    html += `<div class="commit-bar">${avatar(head.author)}
+      <a href="${repoUrl(detail.name,"commit/"+head.sha)}" data-nav style="font-weight:600;color:var(--ink)">${esc(head.subject)}</a>
+      <span class="muted small">${esc(head.author)} · ${esc(ago(head.date))}</span>
+      <div class="spacer"></div>
+      <span class="sha-chip" data-sha="${esc(head.sha)}" title="Copy full SHA">${esc(head.short)}</span>
+      <a class="small" href="${repoUrl(detail.name,"commits")}" data-nav>history</a>
+    </div>`;
+  }
+  html += '<table class="files">';
+  if (path){
+    const parent = path.includes("/") ? path.split("/").slice(0,-1).join("/") : "";
+    html += `<tr class="data"><td class="ficon">..</td><td class="fname"><a href="${treeUrl(detail.name, branch, parent)}" data-nav>..</a></td><td class="fsize"></td></tr>`;
+  }
+  const entries = [...(tree.entries||[])].sort((a,b)=>{
+    const rank = t => t==="tree"?0:t==="commit"?1:2;
+    return rank(a.type)-rank(b.type) || a.name.localeCompare(b.name);
+  });
+  for (const e of entries){
+    const url = e.type === "tree" ? treeUrl(detail.name, branch, e.path) : blobUrl(detail.name, branch, e.path);
+    html += `<tr class="data"><td class="ficon">${fileIcon(e.name, e.type)}</td><td class="fname"><a href="${url}" data-nav>${esc(e.name)}${e.type==="tree"?"/":""}</a></td><td class="fsize">${e.type==="blob" ? fmtSize(e.size) : ""}</td></tr>`;
+  }
+  if (!entries.length) html += '<tr><td colspan="3" class="muted" style="text-align:center;padding:26px">Empty directory</td></tr>';
+  html += "</table>";
+  app.innerHTML = html;
+  bindNav(app);
+  wireRepoHeader(detail, route);
+  wireBranchSelect(detail, branch, path, "tree");
+  wireShaChips();
+  if (!path) renderReadme(detail, branch);
+}
+async function renderReadme(detail, branch){
+  const candidates = ["README.md","README.markdown","README.rst","README.txt","README"];
+  for (const cand of candidates){
+    try {
+      const b = await api("/repos/" + encodeURIComponent(detail.name) + "/blob?ref=" + encodeURIComponent(branch) + "&path=" + encodeURIComponent(cand));
+      if (b && !b.binary && typeof b.content === "string"){
+        const el = document.createElement("div");
+        el.className = "card readme";
+        el.innerHTML = renderMarkdown(b.content);
+        app.appendChild(el);
+        return;
+      }
+    } catch(e){ /* try next */ }
+  }
+}
+function wireBranchSelect(detail, currentBranch, path, view){
+  const sel = $("#branchsel");
+  if (!sel) return;
+  sel.addEventListener("change", ()=>{
+    const b = sel.value;
+    if (view === "tree") navigate(treeUrl(detail.name, b, path));
+    else if (view === "blob") navigate(blobUrlForCurrent(detail, b));
+    else navigate(repoUrl(detail.name, "commits/" + seg(b)));
+  });
+}
+let __blobPath = null;
+function blobUrlForCurrent(detail, branch){
+  const p = __blobPath || "";
+  return repoUrl(detail.name, "blob/" + seg(branch) + "/" + seg(p));
+}
+function wireShaChips(){
+  app.querySelectorAll("[data-sha]").forEach(el=>{
+    el.addEventListener("click", ()=>navigator.clipboard.writeText(el.getAttribute("data-sha")).then(()=>toast("SHA copied")).catch(()=>toast("Copy failed", true)));
+  });
+}
+
+async function renderBlob(route){
+  app.innerHTML = skeleton(6);
+  let detail;
+  try { detail = await loadDetail(route.name); }
+  catch(e){ window.__retry = ()=>render(); app.innerHTML = errorBanner(e, true); return; }
+  const {branch, path} = resolveBranchRest(detail, route.rest);
+  __blobPath = path;
+  let blob;
+  try {
+    blob = await api("/repos/" + encodeURIComponent(route.name) + "/blob?ref=" + encodeURIComponent(branch) + "&path=" + encodeURIComponent(path));
+  } catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = repoHeader(detail, "blob") + errorBanner(e, true);
+    bindNav(app); wireRepoHeader(detail, route);
+    return;
+  }
+  const parent = path.includes("/") ? path.split("/").slice(0,-1).join("/") : "";
+  let html = repoHeader(detail, "blob");
+  html += `<div class="rowline" style="margin-bottom:12px">
+    ${branchSelect(detail, branch)}
+    <span class="crumb" style="margin:0">
+      <a href="${repoUrl(detail.name)}" data-nav><strong>${esc(detail.name)}</strong></a>
+      ${path.split("/").map((p,i,arr)=>{
+        const sub = arr.slice(0,i+1).join("/");
+        const isLast = i === arr.length-1;
+        const url = isLast ? blobUrl(detail.name, branch, sub) : treeUrl(detail.name, branch, sub);
+        return '<span class="muted">/</span><a href="'+url+'" data-nav>'+esc(p)+"</a>";
+      }).join("")}
+    </span>
+    <div class="spacer"></div>
+    <a class="btn small" href="${treeUrl(detail.name, branch, parent)}" data-nav>← tree</a>
+    <button class="btn small" id="raw-dl">Raw ↓</button>
+  </div>`;
+  html += '<div class="card" style="overflow:hidden">';
+  const lines = typeof blob.content === "string" ? blob.content.split("\n") : [];
+  html += `<div class="blob-head"><span class="muted">${fmtSize(blob.size)}${lines.length ? " · " + lines.length + " lines" : ""}${blob.truncated ? " · truncated (preview capped)" : ""}</span><span class="pill branch">${esc(branch)}</span></div>`;
+  if (blob.binary){
+    html += `<div class="empty"><div class="big">Binary file</div><div>Preview is not available for binary content.</div><div style="margin-top:14px"><button class="btn primary" id="raw-dl2">Download raw file</button></div></div>`;
+  } else {
+    const cap = 2000;
+    const shown = lines.slice(0, cap);
+    html += '<div class="codeview"><table>' + shown.map((ln,i)=>`<tr><td class="ln">${i+1}</td><td>${esc(ln) || " "}</td></tr>`).join("") + "</table></div>";
+    if (lines.length > cap) html += `<div class="blob-head muted">Showing first ${cap} of ${lines.length} lines — use Raw to download.</div>`;
+  }
+  html += "</div>";
+  app.innerHTML = html;
+  bindNav(app);
+  wireRepoHeader(detail, route);
+  wireBranchSelect(detail, branch, path, "blob");
+  const dl = async ()=>{
+    try {
+      const headers = {};
+      if (token()) headers["Authorization"] = "Bearer " + token();
+      const res = await fetch(API + "/repos/" + encodeURIComponent(detail.name) + "/raw?ref=" + encodeURIComponent(branch) + "&path=" + encodeURIComponent(path), {headers});
+      if (!res.ok) throw new Error("download failed (" + res.status + ")");
+      const blobObj = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blobObj);
+      a.download = path.split("/").pop();
+      a.click();
+      setTimeout(()=>URL.revokeObjectURL(a.href), 4000);
+    } catch(e){ toast(e.message, true); }
+  };
+  const b1 = $("#raw-dl"); if (b1) b1.addEventListener("click", dl);
+  const b2 = $("#raw-dl2"); if (b2) b2.addEventListener("click", dl);
+}
+
+async function renderCommits(route){
+  app.innerHTML = skeleton(6);
+  let detail;
+  try { detail = await loadDetail(route.name); }
+  catch(e){ window.__retry = ()=>render(); app.innerHTML = errorBanner(e, true); return; }
+  const {branch} = resolveBranchRest(detail, route.rest || []);
+  let data;
+  try {
+    data = await api("/repos/" + encodeURIComponent(route.name) + "/commits?ref=" + encodeURIComponent(branch) + "&limit=50");
+  } catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = repoHeader(detail, "commits") + errorBanner(e, true);
+    bindNav(app); wireRepoHeader(detail, route);
+    return;
+  }
+  let html = repoHeader(detail, "commits");
+  html += `<div class="rowline" style="margin-bottom:12px">${branchSelect(detail, branch)}<span class="muted small">${(data.commits||[]).length} commit${(data.commits||[]).length===1?"":"s"} shown</span></div>`;
+  if ((data.commits||[]).length === 0){
+    html += '<div class="card"><div class="empty"><div class="big">No commits yet</div><div>Push with <span class="mono">git push</span> or upload files from the web UI.</div></div></div>';
+  } else {
+    html += '<div class="card">' + data.commits.map(c=>`
+      <div class="commit-row">${avatar(c.author)}
+        <div style="min-width:0;flex:1">
+          <a class="commit-subj" href="${repoUrl(detail.name,"commit/"+c.sha)}" data-nav>${esc(c.subject || "(no message)")}</a>
+          <div class="tiny muted" style="margin-top:2px">${esc(c.author)} committed ${esc(ago(c.date))} · ${esc(fmtDate(c.date))}</div>
+        </div>
+        <span class="sha-chip" data-sha="${esc(c.sha)}" title="Copy full SHA">${esc(c.short)}</span>
+      </div>`).join("") + "</div>";
+  }
+  app.innerHTML = html;
+  bindNav(app);
+  wireRepoHeader(detail, route);
+  wireShaChips();
+  const sel = $("#branchsel");
+  if (sel) sel.addEventListener("change", ()=>navigate(repoUrl(detail.name, "commits/" + seg(sel.value))));
+}
+
+async function renderCommit(route){
+  app.innerHTML = skeleton(6);
+  let detail;
+  try { detail = await loadDetail(route.name); }
+  catch(e){ window.__retry = ()=>render(); app.innerHTML = errorBanner(e, true); return; }
+  let c;
+  try {
+    c = await api("/repos/" + encodeURIComponent(route.name) + "/commits/" + encodeURIComponent(route.sha));
+  } catch(e){
+    window.__retry = ()=>render();
+    app.innerHTML = repoHeader(detail, "commit") + errorBanner(e, true);
+    bindNav(app); wireRepoHeader(detail, route);
+    return;
+  }
+  let html = repoHeader(detail, "commit");
+  html += `<div class="card" style="padding:22px 24px;margin-bottom:14px">
+    <div style="font-size:19px;font-weight:700">${esc(c.subject || "(no message)")}</div>
+    ${c.body ? `<div class="muted" style="margin-top:8px;font-size:14px;white-space:pre-wrap">${esc(c.body)}</div>` : ""}
+    <div class="rowline" style="margin-top:14px">${avatar(c.author)}<span class="small">${esc(c.author)} &lt;${esc(c.email)}&gt;</span><span class="muted small">${esc(fmtDate(c.date))} (${esc(ago(c.date))})</span>
+    <div class="spacer"></div>
+    <span class="sha-chip" data-sha="${esc(c.sha)}" title="Copy full SHA">${esc(c.short)}</span></div>
+    ${(c.parents||[]).length ? `<div class="tiny muted" style="margin-top:8px">parent: ${(c.parents||[]).map(p=>`<a class="mono" href="${repoUrl(detail.name,"commit/"+p)}" data-nav>${esc(p.slice(0,10))}</a>`).join(" ")}</div>` : ""}
+  </div>`;
+  const patchLines = (c.patch || "").split("\n");
+  let patchHtml;
+  if (!patchLines.length || (patchLines.length===1 && !patchLines[0])){
+    patchHtml = '<div class="empty"><div class="big">No diff</div><div>This commit has no file changes (or the diff is empty).</div></div>';
+  } else {
+    patchHtml = '<div class="diff"><table>' + patchLines.map(ln=>{
+      let cls = "";
+      if (ln.startsWith("@@")) cls = "ln-hunk";
+      else if (ln.startsWith("+") && !ln.startsWith("+++")) cls = "ln-add";
+      else if (ln.startsWith("-") && !ln.startsWith("---")) cls = "ln-del";
+      else if (ln.startsWith("diff ") || ln.startsWith("index ") || ln.startsWith("---") || ln.startsWith("+++")) cls = "ln-meta";
+      return `<tr class="${cls}"><td class="ln"></td><td>${esc(ln) || " "}</td></tr>`;
+    }).join("") + "</table></div>";
+  }
+  html += `<div class="patch-box"><div class="patch-head rowline"><span class="muted">${c.patch_truncated ? "Patch truncated at 1 MiB — clone the repo for the full diff." : "Changes"}</span></div>${patchHtml}</div>`;
+  if (c.stat && c.stat.trim()){
+    html += `<div class="card" style="margin-top:14px;padding:16px 20px"><pre class="mono" style="white-space:pre-wrap;font-size:12px;margin:0">${esc(c.stat.trim())}</pre></div>`;
+  }
+  app.innerHTML = html;
+  bindNav(app);
+  wireRepoHeader(detail, route);
+  wireShaChips();
+}
+
+async function renderSettings(route){
+  app.innerHTML = skeleton(4);
+  let detail;
+  try { detail = await loadDetail(route.name); }
+  catch(e){ window.__retry = ()=>render(); app.innerHTML = errorBanner(e, true); return; }
+  let html = repoHeader(detail, "settings");
+  const dis = state.authed ? "" : "disabled";
+  html += `<div class="card set-card">
+    <h3>Repository</h3><div class="sub">Description and visibility. Changes save immediately with your token.</div>
+    <div class="field"><label>Description</label><input class="inp" id="set-desc" value="${esc(detail.description||"")}" ${dis} placeholder="What is this repository?"></div>
+    <div class="field"><label>Visibility</label>
+      <select class="inp" id="set-vis" ${dis}>
+        <option value="public" ${detail.visibility==="public"?"selected":""}>public — anyone can clone &amp; browse</option>
+        <option value="private" ${detail.visibility==="private"?"selected":""}>private — token required to read or push</option>
+      </select>
+    </div>
+    <div class="rowline"><button class="btn primary" id="set-save" ${dis}>Save changes</button>
+    ${state.authed ? "" : '<span class="muted small">Enter your token to modify settings.</span>'}</div>
+  </div>
+  <div class="card set-card">
+    <h3>Maintenance</h3><div class="sub">Run <span class="mono">git gc</span> (repack + prune) and sync the result back to ostore storage.</div>
+    <button class="btn" id="set-gc" ${dis}>Run gc now</button> <span class="muted small" id="gc-result"></span>
+  </div>
+  <div class="card set-card danger-zone">
+    <h3>Rename repository</h3><div class="sub">Moves the bare repo and its metadata in ostore. Clone URLs change; local remotes need <span class="mono">git remote set-url</span>.</div>
+    <div class="rowline"><input class="inp" id="set-newname" style="max-width:320px" value="${esc(detail.name)}" ${dis}><button class="btn danger" id="set-rename" ${dis}>Rename</button></div>
+  </div>
+  <div class="card set-card danger-zone">
+    <h3>Delete repository</h3><div class="sub">Permanently deletes the bare repo and metadata from ostore. This cannot be undone.</div>
+    <div class="rowline"><input class="inp" id="set-delname" style="max-width:320px" placeholder="Type <b>${esc(detail.name)}</b> to confirm" ${dis}><button class="btn danger" id="set-delete" ${dis}>Delete repository</button></div>
+  </div>`;
+  app.innerHTML = html;
+  bindNav(app);
+  wireRepoHeader(detail, route);
+  const save = $("#set-save");
+  if (save) save.addEventListener("click", async ()=>{
+    save.disabled = true; save.innerHTML = '<span class="spin"></span> Saving…';
+    try {
+      await api("/repos/" + encodeURIComponent(detail.name), {method:"PATCH", headers:{"Content-Type":"application/json"}, body: JSON.stringify({description: $("#set-desc").value, visibility: $("#set-vis").value})});
+      toast("Settings saved");
+      render();
+    } catch(e){ toast(e.message, true); save.disabled = false; save.textContent = "Save changes"; }
+  });
+  const gc = $("#set-gc");
+  if (gc) gc.addEventListener("click", async ()=>{
+    gc.disabled = true; gc.innerHTML = '<span class="spin"></span> Running gc…';
+    try {
+      const r = await api("/repos/" + encodeURIComponent(detail.name) + "/gc", {method:"POST"});
+      $("#gc-result").textContent = "gc done: " + fmtSize(r.bytes_before) + " → " + fmtSize(r.bytes_after);
+      toast("gc complete");
+    } catch(e){ toast(e.message, true); $("#gc-result").textContent = ""; }
+    gc.disabled = false; gc.textContent = "Run gc now";
+  });
+  const ren = $("#set-rename");
+  if (ren) ren.addEventListener("click", async ()=>{
+    const nn = $("#set-newname").value.trim();
+    if (!nn || nn === detail.name){ toast("Enter a new name", true); return; }
+    ren.disabled = true; ren.innerHTML = '<span class="spin"></span> Renaming…';
+    try {
+      await api("/repos/" + encodeURIComponent(detail.name) + "/rename", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({new_name: nn})});
+      toast("Repository renamed");
+      navigate(repoUrl(nn, "settings"));
+    } catch(e){ toast(e.message, true); ren.disabled = false; ren.textContent = "Rename"; }
+  });
+  const del = $("#set-delete");
+  if (del) del.addEventListener("click", async ()=>{
+    if ($("#set-delname").value.trim() !== detail.name){ toast("Type the repository name to confirm deletion", true); return; }
+    if (!confirm("Permanently delete repository " + detail.name + " from ostore storage?")) return;
+    del.disabled = true; del.innerHTML = '<span class="spin"></span> Deleting…';
+    try {
+      await api("/repos/" + encodeURIComponent(detail.name), {method:"DELETE"});
+      toast("Repository deleted");
+      navigate(BASE + "/");
+    } catch(e){ toast(e.message, true); del.disabled = false; del.textContent = "Delete repository"; }
+  });
+}
+
+// ------------------------------------------------------------------- modals
+function openModal(html){
+  $("#modal-root").innerHTML = '<div class="overlay" id="overlay"><div class="modal">' + html + "</div></div>";
+  const ov = $("#overlay");
+  ov.addEventListener("click", e=>{ if (e.target === ov) closeModal(); });
+  const first = ov.querySelector("input,select,textarea");
+  if (first) setTimeout(()=>first.focus(), 30);
+}
+function closeModal(){ $("#modal-root").innerHTML = ""; }
+
+function openTokenModal(){
+  openModal(`<h2>Access token</h2><div class="sub">Your ogit token enables private repositories, push, upload and repository management. It is stored only in this browser.</div>
+    <div class="field"><label>Token</label><input class="inp" id="tk-val" type="password" placeholder="ogit access token" autocomplete="off"></div>
+    <div class="field" id="tk-status"></div>
+    <div class="modal-actions">
+      <button class="btn" id="tk-clear">Remove token</button>
+      <button class="btn" onclick="closeModal()">Cancel</button>
+      <button class="btn primary" id="tk-save">Save token</button>
+    </div>`);
+  $("#tk-save").addEventListener("click", async ()=>{
+    const v = $("#tk-val").value.trim();
+    const st = $("#tk-status");
+    if (!v){ st.innerHTML = '<span class="tiny" style="color:var(--danger)">Token is empty</span>'; return; }
+    localStorage.setItem("ogit_token", v);
+    try {
+      const w = await api("/whoami");
+      if (w.authed){ state.authed = true; renderTokenBtn(); toast("Token accepted"); closeModal(); render(); }
+      else { localStorage.removeItem("ogit_token"); st.innerHTML = '<span class="tiny" style="color:var(--danger)">Token was not accepted by the server.</span>'; }
+    } catch(e){ localStorage.removeItem("ogit_token"); st.innerHTML = '<span class="tiny" style="color:var(--danger)">' + esc(e.message) + "</span>"; }
+  });
+  $("#tk-clear").addEventListener("click", ()=>{
+    localStorage.removeItem("ogit_token");
+    state.authed = false; renderTokenBtn();
+    toast("Token removed");
+    closeModal(); render();
+  });
+  $("#tk-val").addEventListener("keydown", e=>{ if (e.key === "Enter") $("#tk-save").click(); });
+}
+
+function requireAuthed(){
+  if (state.authed) return true;
+  toast("Enter your ogit token first", true);
+  openTokenModal();
+  return false;
+}
+
+function openCreateModal(){
+  if (!requireAuthed()) return;
+  openModal(`<h2>New repository</h2><div class="sub">Creates an empty bare repository in ostore storage. Push existing code afterwards with <span class="mono">git push</span>.</div>
+    <div class="field"><label>Name *</label><input class="inp" id="cr-name" placeholder="my-project" autocomplete="off"><div class="hint">Letters, digits, <span class="mono">. _ -</span>. Clone URL: <span class="mono">…/${"<name>"}.git</span></div></div>
+    <div class="field"><label>Description</label><input class="inp" id="cr-desc" placeholder="What is this repository?" autocomplete="off"></div>
+    <div class="field"><label>Visibility</label><select class="inp" id="cr-vis"><option value="private">private — token required</option><option value="public">public — anyone can clone &amp; browse</option></select></div>
+    <div class="field"><label class="chk"><input type="checkbox" id="cr-readme" checked> Initialize with a README (first commit)</label></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="cr-go">Create repository</button></div>`);
+  $("#cr-go").addEventListener("click", async ()=>{
+    const name = $("#cr-name").value.trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes("..")){ toast("Invalid repository name", true); return; }
+    const btn = $("#cr-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Creating…';
+    try {
+      const r = await api("/repos", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({name, description: $("#cr-desc").value.trim(), visibility: $("#cr-vis").value, init_readme: $("#cr-readme").checked})});
+      closeModal();
+      toast("Repository created");
+      navigate(repoUrl(r.name));
+    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Create repository"; }
+  });
+}
+
+function openImportModal(){
+  if (!requireAuthed()) return;
+  openModal(`<h2>Import repository</h2><div class="sub">Mirror-clone an existing Git remote (http/https) into ostore storage. Great for migrations and backups.</div>
+    <div class="field"><label>Remote URL *</label><input class="inp" id="im-url" placeholder="https://github.com/user/repo.git" autocomplete="off"></div>
+    <div class="field"><label>Name</label><input class="inp" id="im-name" placeholder="derived from URL" autocomplete="off"><div class="hint">Leave empty to derive from the URL.</div></div>
+    <div class="field"><label>Description</label><input class="inp" id="im-desc" placeholder="Mirror of …" autocomplete="off"></div>
+    <div class="field"><label>Visibility</label><select class="inp" id="im-vis"><option value="private">private — token required</option><option value="public">public — anyone can clone &amp; browse</option></select></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="im-go">Import mirror</button></div>`);
+  $("#im-go").addEventListener("click", async ()=>{
+    const url = $("#im-url").value.trim();
+    if (!/^https?:\/\//.test(url)){ toast("URL must be http(s)", true); return; }
+    const btn = $("#im-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Cloning mirror…';
+    try {
+      const r = await api("/import", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({url, name: $("#im-name").value.trim() || undefined, description: $("#im-desc").value.trim(), visibility: $("#im-vis").value})});
+      closeModal();
+      toast("Repository imported");
+      navigate(repoUrl(r.name));
+    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Import mirror"; }
+  });
+}
+
+function openUploadModal(name, detail, branch, targetPath){
+  if (!requireAuthed()) return;
+  state.uploadFiles = [];
+  const branchesOpts = (detail.branches||[]).map(b=>`<option value="${esc(b.name)}" ${b.name===branch?"selected":""}>${esc(b.name)}</option>`).join("");
+  const savedName = localStorage.getItem("ogit_author_name") || "";
+  const savedEmail = localStorage.getItem("ogit_author_email") || "";
+  openModal(`<h2>Upload files</h2><div class="sub">Files are committed to <b>${esc(name)}</b> on the selected branch — no local git needed. The commit is pushed into the bare repo and synced to ostore.</div>
+    <div class="dropzone" id="up-zone">Drop files here, or click to browse<br><span class="tiny">multiple files supported · landed at the target path</span></div>
+    <input type="file" id="up-input" multiple style="display:none">
+    <div id="up-list" style="margin-top:10px"></div>
+    <div class="field" style="margin-top:14px"><label>Target path in repository</label><input class="inp" id="up-path" value="${esc(targetPath||"")}" placeholder="(repository root)"></div>
+    <div class="field"><label>Branch</label><select class="inp" id="up-branch">${branchesOpts || `<option value="${esc(branch)}">${esc(branch)}</option>`}</select></div>
+    <div class="field"><label>Commit message</label><input class="inp" id="up-msg" placeholder="Upload files via ogit web UI"></div>
+    <div class="rowline">
+      <div class="field" style="flex:1;margin-bottom:0"><label>Author name</label><input class="inp" id="up-an" value="${esc(savedName)}" placeholder="Your name"></div>
+      <div class="field" style="flex:1;margin-bottom:0"><label>Author email</label><input class="inp" id="up-ae" value="${esc(savedEmail)}" placeholder="you@example.com"></div>
+    </div>
+    <div class="field" style="margin-top:14px"><label>Remove paths <span class="muted" style="font-weight:400">(optional, one per line — directories allowed)</span></label><textarea class="inp" id="up-remove" rows="2" placeholder="old/file.txt"></textarea></div>
+    <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="up-go">Commit upload</button></div>`);
+  const zone = $("#up-zone"), input = $("#up-input"), list = $("#up-list");
+  const renderList = ()=>{
+    if (!state.uploadFiles.length){ list.innerHTML = ""; return; }
+    list.innerHTML = state.uploadFiles.map((f,i)=>`<div class="up-file"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(f.name)}</span><span class="muted small">${fmtSize(f.size)}</span><button class="icon-btn" data-rm="${i}" title="Remove">✕</button></div>`).join("");
+    list.querySelectorAll("[data-rm]").forEach(b=>b.addEventListener("click", ()=>{ state.uploadFiles.splice(Number(b.getAttribute("data-rm")),1); renderList(); }));
+  };
+  const addFiles = fs => { [...fs].forEach(f=>state.uploadFiles.push(f)); renderList(); };
+  zone.addEventListener("click", ()=>input.click());
+  input.addEventListener("change", ()=>{ addFiles(input.files); input.value=""; });
+  zone.addEventListener("dragover", e=>{ e.preventDefault(); zone.classList.add("drag"); });
+  zone.addEventListener("dragleave", ()=>zone.classList.remove("drag"));
+  zone.addEventListener("drop", e=>{ e.preventDefault(); zone.classList.remove("drag"); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files); });
+  $("#up-go").addEventListener("click", async ()=>{
+    const removeText = $("#up-remove").value.trim();
+    if (!state.uploadFiles.length && !removeText){ toast("Choose at least one file (or a path to remove)", true); return; }
+    const an = $("#up-an").value.trim(), ae = $("#up-ae").value.trim();
+    if (an) localStorage.setItem("ogit_author_name", an);
+    if (ae) localStorage.setItem("ogit_author_email", ae);
+    const btn = $("#up-go"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Committing…';
+    try {
+      const fd = new FormData();
+      state.uploadFiles.forEach(f=>fd.append("files", f, f.name));
+      fd.append("path", $("#up-path").value.trim());
+      fd.append("branch", $("#up-branch").value);
+      fd.append("message", $("#up-msg").value.trim() || "Upload files via ogit web UI");
+      fd.append("author_name", an);
+      fd.append("author_email", ae);
+      if (removeText) fd.append("remove", removeText);
+      const r = await api("/repos/" + encodeURIComponent(name) + "/upload", {method:"POST", body: fd});
+      closeModal();
+      toast("Committed " + (r.commit || "").slice(0,10));
+      navigate(repoUrl(name, "commit/" + r.commit));
+    } catch(e){ toast(e.message, true); btn.disabled = false; btn.textContent = "Commit upload"; }
+  });
+}
+
+// ------------------------------------------------------------------- main render
+async function render(){
+  const route = parseRoute();
+  state.route = route;
+  document.title = "ogit — git over ostore";
+  if (route.view === "list"){
+    searchEl.style.display = "";
+    await renderList();
+  } else if (route.view === "code"){
+    searchEl.style.display = "none";
+    await renderCode(route);
+  } else if (route.view === "blob"){
+    searchEl.style.display = "none";
+    await renderBlob(route);
+  } else if (route.view === "commits"){
+    searchEl.style.display = "none";
+    await renderCommits(route);
+  } else if (route.view === "commit"){
+    searchEl.style.display = "none";
+    await renderCommit(route);
+  } else if (route.view === "settings"){
+    searchEl.style.display = "none";
+    await renderSettings(route);
+  }
+}
+
+window.addEventListener("popstate", ()=>render());
+document.addEventListener("click", e=>{
+  const a = e.target.closest("a[data-nav]");
+  if (a){
+    e.preventDefault();
+    const href = a.getAttribute("href");
+    if (href && !href.startsWith("http")) navigate(href);
+  }
+});
+$("#new-btn").addEventListener("click", openCreateModal);
+$("#import-btn").addEventListener("click", openImportModal);
+$("#token-btn").addEventListener("click", openTokenModal);
+let searchTimer = null;
+searchEl.addEventListener("input", ()=>{
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(()=>{
+    state.filter = searchEl.value;
+    if (parseRoute().view === "list") renderList();
+  }, 160);
+});
+fetch(API + "/healthz").then(r=>r.json()).then(h=>{ $("#foot-ver").textContent = "v" + (h.version || ""); }).catch(()=>{});
+refreshAuth().then(()=>render());
+</script>
+</body>
+</html>
