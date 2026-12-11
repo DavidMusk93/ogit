@@ -220,6 +220,59 @@ impl Store {
         ))
     }
 
+    /// Existence + size probe via HEAD (no body transfer). `None` = absent.
+    pub async fn head_size(&self, rel: &str) -> ApiResult<Option<u64>> {
+        let url = self.url(&format!("/api/files/{}", Self::enc_path(rel)));
+        let resp = self
+            .auth(self.http.head(&url))
+            .send()
+            .await
+            .map_err(|e| ApiError::internal(format!("ostore head {rel} unreachable: {e}")))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(Self::fail(resp, rel).await);
+        }
+        // Read the header directly: `Response::content_length()` reports 0 for
+        // HEAD on several HTTP stacks (hyper suppresses the body length), which
+        // would make every LFS verify look like a size mismatch.
+        let size = resp
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok())
+            .or_else(|| resp.content_length())
+            .unwrap_or(0);
+        Ok(Some(size))
+    }
+
+    /// Stream an object straight through to the caller (no buffering): used by
+    /// LFS downloads and large-object serving. `None` = absent.
+    pub async fn get_stream(
+        &self,
+        rel: &str,
+    ) -> ApiResult<Option<(u64, axum::body::Body)>> {
+        let url = self.url(&format!("/api/files/{}", Self::enc_path(rel)));
+        let resp = self
+            .auth(self.http.get(&url))
+            .send()
+            .await
+            .map_err(|e| ApiError::internal(format!("ostore get {rel} unreachable: {e}")))?;
+        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if !resp.status().is_success() {
+            return Err(Self::fail(resp, rel).await);
+        }
+        let size = resp.content_length().unwrap_or(0);
+        let body = axum::body::Body::from_stream(
+            resp.bytes_stream()
+                .map_err(|e| std::io::Error::other(e.to_string())),
+        );
+        Ok(Some((size, body)))
+    }
+
     pub async fn put_bytes(&self, rel: &str, data: &[u8]) -> ApiResult<()> {
         use sha2::Digest;
         let sha = hex::encode(sha2::Sha256::digest(data));

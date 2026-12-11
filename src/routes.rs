@@ -16,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::gitx;
+use crate::lfs;
 use crate::metrics;
 use crate::store::RepoMeta;
 use crate::sync::lock_repo;
@@ -672,6 +673,8 @@ pub async fn delete_repo(
     st.store
         .delete_dir_recursive(&st.sync.bare_prefix(&name))
         .await?;
+    // LFS objects live outside the bare prefix, so they need their own sweep.
+    lfs::purge(&st, &name).await?;
     st.store.delete_meta(&st.cfg.ostore_prefix, &name).await?;
     st.sync.purge_local(&name).await?;
     Ok(Json(json!({ "deleted": name })))
@@ -1229,6 +1232,17 @@ pub async fn fallback(
     }
     if !public && !authed {
         return basic_challenge();
+    }
+
+    // --- Git LFS -------------------------------------------------------
+    // LFS is answered entirely from ostore: it must never materialize the
+    // bare repo (a clone should not have to download LFS content) and must
+    // run before the repo lock, since `git lfs push` hits it before refs.
+    if decoded_segs.first().map(|s| s.as_str()) == Some("info")
+        && decoded_segs.get(1).map(|s| s.as_str()) == Some("lfs")
+    {
+        let lfs_segs: Vec<String> = decoded_segs[2..].to_vec();
+        return lfs::dispatch(&st, &name, &lfs_segs, &method, &headers, body).await;
     }
 
     let _guard = lock_repo(&st.locks, &name).await;

@@ -11,6 +11,7 @@ pub mod auth_otp;
 pub mod config;
 pub mod error;
 pub mod gitx;
+pub mod lfs;
 pub mod metrics;
 pub mod routes;
 pub mod store;
