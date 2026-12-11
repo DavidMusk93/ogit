@@ -11,6 +11,7 @@ pub mod auth_otp;
 pub mod config;
 pub mod error;
 pub mod gitx;
+pub mod metrics;
 pub mod routes;
 pub mod store;
 pub mod sync;
@@ -28,6 +29,7 @@ use tokio::sync::{Mutex, RwLock};
 
 use auth_otp::OtpAuth;
 use config::Config;
+use metrics::Metrics;
 use store::Store;
 use sync::Syncer;
 
@@ -38,6 +40,7 @@ pub struct AppState {
     pub sync: Arc<Syncer>,
     pub locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
     pub auth: Arc<OtpAuth>,
+    pub metrics: Arc<Metrics>,
     pub started: Instant,
 }
 
@@ -60,9 +63,28 @@ async fn security_headers(
     resp
 }
 
+/// Count every HTTP request (and 5xx) for /metrics. Cheap on purpose: two
+/// relaxed atomics per request, no per-route cardinality.
+async fn count_requests(
+    axum::extract::State(st): axum::extract::State<AppState>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use std::sync::atomic::Ordering;
+    st.metrics.http_requests.fetch_add(1, Ordering::Relaxed);
+    let resp = next.run(req).await;
+    if resp.status().is_server_error() {
+        st.metrics.http_errors.fetch_add(1, Ordering::Relaxed);
+    }
+    resp
+}
+
 pub fn build_router(state: AppState) -> Router {
     let inner = Router::new()
         .route("/healthz", get(routes::healthz))
+        .route("/metrics", get(routes::metrics_prometheus))
+        .route("/api/metrics", get(routes::metrics_json))
+        .route("/api/metrics/pushes", get(routes::metrics_pushes))
         .route("/api/auth/login", post(routes::auth_login))
         .route("/api/auth/logout", post(routes::auth_logout))
         .route("/api/auth/verify", get(routes::auth_verify))
@@ -96,6 +118,10 @@ pub fn build_router(state: AppState) -> Router {
         .with_state(state.clone());
 
     let inner = inner.layer(axum::middleware::from_fn(security_headers));
+    let inner = inner.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        count_requests,
+    ));
 
     let base = state.cfg.base_path.clone();
     if base.is_empty() {
@@ -129,6 +155,7 @@ pub fn make_state(cfg: Config) -> Result<AppState, String> {
         sync,
         locks: Arc::new(RwLock::new(HashMap::new())),
         auth,
+        metrics: Arc::new(Metrics::new()),
         started: Instant::now(),
     })
 }

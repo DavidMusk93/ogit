@@ -1,6 +1,7 @@
 //! HTTP API + Git Smart HTTP dispatch + SPA fallback.
 
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 
 use axum::Json;
 use axum::body::Body;
@@ -15,6 +16,7 @@ use tokio::io::AsyncWriteExt;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::gitx;
+use crate::metrics;
 use crate::store::RepoMeta;
 use crate::sync::lock_repo;
 use crate::ui;
@@ -1374,6 +1376,48 @@ pub async fn fallback(
             text_response(StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n")
         }
     }
+}
+
+// ------------------------------------------------------------- metrics API
+
+pub async fn metrics_prometheus(State(st): State<AppState>) -> Response {
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+        st.metrics.prometheus(),
+    )
+        .into_response()
+}
+
+pub async fn metrics_json(State(st): State<AppState>, headers: HeaderMap) -> Response {
+    if !authed(&st, &headers).await {
+        st.metrics.auth_denied.fetch_add(1, Ordering::Relaxed);
+        return text_response(StatusCode::UNAUTHORIZED, "authentication required\n");
+    }
+    axum::Json(metrics::summary_json(&st.metrics, 50)).into_response()
+}
+
+#[derive(Deserialize)]
+pub struct LimitQuery {
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+pub async fn metrics_pushes(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<LimitQuery>,
+) -> Response {
+    if !authed(&st, &headers).await {
+        st.metrics.auth_denied.fetch_add(1, Ordering::Relaxed);
+        return text_response(StatusCode::UNAUTHORIZED, "authentication required\n");
+    }
+    let limit = q.limit.unwrap_or(50).clamp(1, 512);
+    axum::Json(json!({
+        "pushes": st.metrics.recent_pushes(limit),
+        "fetches": st.metrics.recent_fetches(limit),
+    }))
+    .into_response()
 }
 
 #[cfg(test)]
