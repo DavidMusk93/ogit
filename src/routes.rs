@@ -9,6 +9,7 @@ use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
+use futures::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
@@ -1245,6 +1246,13 @@ pub async fn fallback(
         return lfs::dispatch(&st, &name, &lfs_segs, &method, &headers, body).await;
     }
 
+    let body = match decode_request_body(&headers, body) {
+        Ok(b) => b,
+        Err(e) => {
+            tracing::warn!(repo = %name, path = %rest, error = %e.message, "unsupported request encoding");
+            return e.into_response();
+        }
+    };
     let _guard = lock_repo(&st.locks, &name).await;
     if let Err(e) = st.sync.sync_in(&name).await {
         tracing::error!(error = %e.message, repo = %name, "sync_in failed");
@@ -1392,6 +1400,53 @@ pub async fn fallback(
     }
 }
 
+/// Which request encodings arrive on git smart-HTTP bodies. git's remote-curl
+/// gzips a request body when it is small (a v0 "want" list of 18 refs is 584
+/// bytes gzipped) and announces it with `Content-Encoding: gzip`. Passing those
+/// bytes through untouched makes `git upload-pack` fail with
+/// "protocol error: bad line length character", so decode before the CGI.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReqEncoding {
+    Identity,
+    Gzip,
+}
+
+pub fn request_encoding(headers: &HeaderMap) -> Result<ReqEncoding, String> {
+    let raw = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    match raw.as_str() {
+        "" | "identity" => Ok(ReqEncoding::Identity),
+        "gzip" | "x-gzip" => Ok(ReqEncoding::Gzip),
+        other => Err(other.to_string()),
+    }
+}
+
+/// Wrap a request body in a streaming gzip decoder when needed.
+fn decode_request_body(headers: &HeaderMap, body: Body) -> Result<Body, ApiError> {
+    match request_encoding(headers) {
+        Ok(ReqEncoding::Identity) => Ok(body),
+        Ok(ReqEncoding::Gzip) => {
+            let reader = tokio_util::io::StreamReader::new(
+                body.into_data_stream()
+                    .map(|r| r.map_err(|e| std::io::Error::other(e.to_string()))),
+            );
+            let decoder = async_compression::tokio::bufread::GzipDecoder::new(
+                tokio::io::BufReader::new(reader),
+            );
+            Ok(Body::from_stream(tokio_util::io::ReaderStream::new(decoder)))
+        }
+        Err(other) => Err(ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "UNSUPPORTED_CONTENT_ENCODING",
+            format!("unsupported request Content-Encoding: {other}"),
+        )),
+    }
+}
+
 // ------------------------------------------------------------- metrics API
 
 pub async fn metrics_prometheus(State(st): State<AppState>) -> Response {
@@ -1434,6 +1489,17 @@ pub async fn metrics_pushes(
     .into_response()
 }
 
+    #[test]
+    fn request_encoding_detection() {
+        let mut h = HeaderMap::new();
+        assert_eq!(request_encoding(&h), Ok(ReqEncoding::Identity));
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        assert_eq!(request_encoding(&h), Ok(ReqEncoding::Gzip));
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("GZIP"));
+        assert_eq!(request_encoding(&h), Ok(ReqEncoding::Gzip));
+        h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
+        assert_eq!(request_encoding(&h), Err("br".to_string()));
+    }
 #[cfg(test)]
 mod tests {
     use super::*;
