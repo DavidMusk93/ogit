@@ -7,6 +7,7 @@
 //! and syncs changes back to ostore — objects first, refs next, HEAD last,
 //! and for pushes before the response is sent.
 
+pub mod auth_otp;
 pub mod config;
 pub mod error;
 pub mod gitx;
@@ -25,6 +26,7 @@ use axum::extract::DefaultBodyLimit;
 use axum::routing::{any, get, post};
 use tokio::sync::{Mutex, RwLock};
 
+use auth_otp::OtpAuth;
 use config::Config;
 use store::Store;
 use sync::Syncer;
@@ -35,12 +37,35 @@ pub struct AppState {
     pub store: Store,
     pub sync: Arc<Syncer>,
     pub locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    pub auth: Arc<OtpAuth>,
     pub started: Instant,
+}
+
+async fn security_headers(
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let mut resp = next.run(req).await;
+    let h = resp.headers_mut();
+    h.entry(axum::http::header::HeaderName::from_static("x-content-type-options"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static("nosniff"));
+    h.entry(axum::http::header::HeaderName::from_static("referrer-policy"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static("no-referrer"));
+    h.entry(axum::http::header::HeaderName::from_static("x-frame-options"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static("DENY"));
+    h.entry(axum::http::header::HeaderName::from_static("content-security-policy"))
+        .or_insert_with(|| axum::http::HeaderValue::from_static(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'",
+        ));
+    resp
 }
 
 pub fn build_router(state: AppState) -> Router {
     let inner = Router::new()
         .route("/healthz", get(routes::healthz))
+        .route("/api/auth/login", post(routes::auth_login))
+        .route("/api/auth/logout", post(routes::auth_logout))
+        .route("/api/auth/verify", get(routes::auth_verify))
         .route("/api/whoami", get(routes::whoami))
         .route("/api/help", get(routes::help))
         .route(
@@ -70,6 +95,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{*rest}", any(routes::fallback))
         .with_state(state.clone());
 
+    let inner = inner.layer(axum::middleware::from_fn(security_headers));
+
     let base = state.cfg.base_path.clone();
     if base.is_empty() {
         inner
@@ -82,7 +109,7 @@ pub fn build_router(state: AppState) -> Router {
     }
 }
 
-pub fn make_state(cfg: Config) -> AppState {
+pub fn make_state(cfg: Config) -> Result<AppState, String> {
     let store = Store::new(cfg.ostore_url.clone(), cfg.ostore_token.clone());
     let cache_root: PathBuf = cfg.cache_root.clone();
     let sync = Arc::new(Syncer {
@@ -90,11 +117,18 @@ pub fn make_state(cfg: Config) -> AppState {
         prefix: cfg.ostore_prefix.clone(),
         cache_root,
     });
-    AppState {
+    let sessions_path = cfg
+        .totp_secret_file
+        .parent()
+        .map(|d| d.join("sessions.json"))
+        .unwrap_or_else(|| PathBuf::from("sessions.json"));
+    let auth = Arc::new(OtpAuth::load(&cfg.totp_secret_file, &sessions_path)?);
+    Ok(AppState {
         cfg: Arc::new(cfg),
         store,
         sync,
         locks: Arc::new(RwLock::new(HashMap::new())),
+        auth,
         started: Instant::now(),
-    }
+    })
 }

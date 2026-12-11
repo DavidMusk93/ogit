@@ -52,18 +52,19 @@ TOKEN=$(curl -s -X POST -H "Authorization: Bearer $OSTORE_ROOT_TOKEN" \
 
 # 2) Run ogit:
 OSTORE_URL=http://127.0.0.1:8781 OSTORE_TOKEN=$TOKEN \
-OGIT_TOKEN='pick-a-secret-for-git-users' \
-OGIT_CACHE=$PWD/cache ./target/release/ogit
+OGIT_CACHE=$PWD/cache OGIT_TOTP_SECRET_FILE=$PWD/totp.secret ./target/release/ogit
+# then enroll OTP: ./target/release/ogit otp show   (prints secret + otpauth URI)
 
 # 3) Create a repo and push to it:
-curl -X POST -H "Authorization: Bearer pick-a-secret-for-git-users" \
+TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"123456"}' http://127.0.0.1:8783/git/api/auth/login | jq -r .token)
+curl -X POST -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"hello","visibility":"public","init_readme":true}' \
   http://127.0.0.1:8783/git/api/repos
 
 git clone http://127.0.0.1:8783/git/hello.git
 cd hello && echo hi > hi.txt && git add . && git commit -m hi
-git push "http://ogit:pick-a-secret-for-git-users@127.0.0.1:8783/git/hello.git" main
+git push "http://ogit:$TOKEN@127.0.0.1:8783/git/hello.git" main
 ```
 
 Web UI: `http://127.0.0.1:8783/git/` — repo list, code/commit browsing,
@@ -85,6 +86,8 @@ All configuration is via environment variables (see
 | `OGIT_BASE_PATH` | `/git` | Mount point (`""` = server root). Clone URLs become `<host><base>/<name>.git`. |
 | `OGIT_CACHE` | `./cache` | Local materialized bare repos, manifests, CGI temp files. **Cache only — ostore is authoritative.** The cache can be deleted and rebuilt by syncing in. |
 | `OGIT_IMPORT_ALLOW_PRIVATE` | off | Allow importing mirrors from LAN/loopback hosts. |
+| `OGIT_TOTP_SECRET_FILE` | `<cache>/../totp.secret` | Server-side TOTP secret file (0600). Enroll/rotate with `ogit otp init` **on the server**; never served over HTTP. |
+| `OGIT_DISABLE_STATIC_TOKEN` | off | When `1`, the static `OGIT_TOKEN` is rejected entirely — OTP sessions are the only client credential. |
 | `GIT_BIN` | `git` | Git binary. |
 | `OGIT_UPLOAD_AUTHOR_NAME/EMAIL` | `ogit web upload` / `upload@ogit.local` | Default author for web-upload commits. |
 
@@ -94,13 +97,93 @@ needs POST bodies and the `Git-Protocol` header passed through).
 
 ## Auth model
 
-- **Public repos**: anonymous clone/browse. Push always requires the token.
-- **Private repos**: token required for clone/browse (HTTP Basic password or
-  Bearer). Anonymous requests get `401` with `WWW-Authenticate: Basic`, so
-  `git clone https://ogit:<token>@host/git/repo.git` just works.
-- The ostore token ogit itself uses never leaves the server; clients only
-  ever see the ogit token. Recommended: scope ogit’s ostore token `rw` on
-  `git/` so even a full ogit compromise cannot touch other ostore data.
+**Primary credential: Authenticator OTP (TOTP, RFC 6238).**
+
+```text
+authenticator app ──6-digit code──► POST /api/auth/login
+                                      │  replay-protected (each time step
+                                      │  usable once) + rate-limited
+                                      │  (5 failures / 5 min / IP)
+                                      ▼
+                              session token (256-bit CSPRNG, 14 days)
+                              server stores only SHA-256(token), 0600
+                                      │
+              ┌───────────────────────┼────────────────────────┐
+              ▼                       ▼                        ▼
+        FE (Bearer/cookie)     git clone/push (-Basic)    API clients
+                               ogit:<session>@host
+```
+
+- **Public repos**: anonymous clone/browse. Push always requires auth.
+- **Private repos**: auth required for clone/browse. Anonymous requests get
+  `401` + `WWW-Authenticate: Basic`, so
+  `git clone https://ogit:<session>@host/git/repo.git` just works.
+- **Enrollment** (server operator only): `ogit otp init` generates the
+  secret into the 0600 secret file and prints the base32 secret + otpauth
+  URI to enroll in Google Authenticator / Apple Passwords / 1Password.
+  Rotation revokes all sessions. The secret is **never** exposed over HTTP.
+- **Static token** (`OGIT_TOKEN`): legacy/break-glass only. Set
+  `OGIT_DISABLE_STATIC_TOKEN=1` once OTP is enrolled to reject it entirely —
+  a leaked static token then grants nothing, and a leaked *session* token
+  expires in 14 days and can be revoked via `POST /api/auth/logout`
+  (or by rotating the OTP secret).
+- The ostore token ogit itself uses never leaves the server. Recommended:
+  scope it `rw` on the `git/` prefix, so even a full ogit compromise cannot
+  touch other ostore data (verified: outside-prefix reads get 403).
+
+### How to push
+
+```bash
+# 1. Log in (FE “OTP login”, or API):
+TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' \
+  -d '{"code":"123456"}' https://<host>/git/api/auth/login | jq -r .token)
+
+# 2a. New repo, then push:
+curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"hello","visibility":"private","init_readme":true}' https://<host>/git/api/repos
+git clone https://ogit:$TOKEN@<host>/git/hello.git   # or paste the
+cd hello                                              # “with token” URL from the FE
+git push origin main
+
+# 2b. Existing local repo:
+git remote add ogit https://ogit:$TOKEN@<host>/git/hello.git
+git push ogit main
+
+# 2c. No git at hand? Use the FE “Upload files” — files become one commit.
+```
+
+### Security notes (what is and isn’t guaranteed)
+
+Guaranteed by construction:
+
+- TLS in transit as deployed (ogit binds loopback; publish only via a TLS
+  terminator/tunnel that forwards `<base>/` untouched).
+- OTP codes are single-use per time step (monotonic replay guard, persisted
+  across restarts) and login is rate-limited per client IP.
+- Session tokens are 256-bit CSPRNG, stored server-side only as SHA-256
+  hashes, expiring, revocable. The TOTP secret never leaves the server host.
+- Every write stores into ostore **before** the push is acknowledged;
+  ostore `PUT`s are atomic with client-supplied SHA-256 verification, and
+  cluster replication (enable the `git` prefix in ostore) gives follower
+  copies. A successful push response means the refs are in ostore.
+- Import-from-URL is SSRF-guarded (http(s) only, no embedded credentials,
+  private/loopback hosts blocked unless explicitly allowed); repo/branch/
+  path/author inputs are validated against option/traversal injection
+  before any `git` subprocess runs (argv arrays only, never a shell).
+
+Not guaranteed / residual risk:
+
+- Whoever holds a live session token can act until it expires or is revoked
+  (e.g. a token pasted into a clone URL in shell history/ps output). Prefer
+  the FE clone-box copy flow, log out on shared machines, rotate by
+  re-login + logout.
+- Browser XSS would expose a stored session token; mitigated with a strict
+  CSP/security headers and zero third-party scripts, not eliminated.
+- DNS-rebinding against import targets is out of scope (no resolve-and-pin);
+  treat `OGIT_IMPORT_ALLOW_PRIVATE=1` as trusted-network only.
+- Single ogit instance per ostore prefix (in-process per-repo locks);
+  storage HA comes from ostore replication, process HA is a restart away
+  (the materialization cache is rebuildable from ostore).
 
 ## API
 

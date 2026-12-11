@@ -32,47 +32,101 @@ fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-pub fn authed(headers: &HeaderMap, token: &str) -> bool {
+/// All credential candidates carried by a request: Bearer, X-Ogit-Token,
+/// HTTP Basic (either field, so `https://<token>@host` and
+/// `https://ogit:<token>@host` both work for git clients), and the
+/// `ogit_sess` cookie set at OTP login.
+pub fn candidate_tokens(headers: &HeaderMap) -> Vec<String> {
+    let mut out = Vec::new();
     if let Some(v) = headers.get("x-ogit-token") {
         if let Ok(s) = v.to_str() {
-            if ct_eq(s.as_bytes(), token.as_bytes()) {
-                return true;
-            }
+            out.push(s.trim().to_string());
         }
     }
     if let Some(v) = headers.get(header::AUTHORIZATION) {
         if let Ok(s) = v.to_str() {
             if let Some(t) = s.strip_prefix("Bearer ") {
-                if ct_eq(t.trim().as_bytes(), token.as_bytes()) {
-                    return true;
-                }
+                out.push(t.trim().to_string());
             } else if let Some(b64) = s.strip_prefix("Basic ") {
                 if let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
                     if let Ok(text) = String::from_utf8(decoded) {
-                        // git accepts https://<token>@host, https://user:<token>@host.
                         if let Some((user, pass)) = text.split_once(':') {
-                            if ct_eq(pass.as_bytes(), token.as_bytes())
-                                || ct_eq(user.as_bytes(), token.as_bytes())
-                            {
-                                return true;
-                            }
-                        } else if ct_eq(text.as_bytes(), token.as_bytes()) {
-                            return true;
+                            out.push(user.to_string());
+                            out.push(pass.to_string());
+                        } else {
+                            out.push(text);
                         }
                     }
                 }
             }
         }
     }
-    false
+    if let Some(v) = headers.get(header::COOKIE) {
+        if let Ok(s) = v.to_str() {
+            for part in s.split(';') {
+                let part = part.trim();
+                if let Some(val) = part.strip_prefix("ogit_sess=") {
+                    out.push(val.trim().to_string());
+                }
+            }
+        }
+    }
+    out
 }
 
-fn require_auth(headers: &HeaderMap, token: &str) -> ApiResult<()> {
-    if authed(headers, token) {
+pub struct AuthInfo {
+    pub via: &'static str,
+    pub expires_at: Option<u64>,
+}
+
+/// Resolve request credentials: OTP-issued session first, then the legacy
+/// static token (unless OGIT_DISABLE_STATIC_TOKEN=1).
+pub async fn resolve_auth(st: &AppState, headers: &HeaderMap) -> Option<AuthInfo> {
+    for cand in candidate_tokens(headers) {
+        if let Some(exp) = st.auth.verify_session(&cand).await {
+            return Some(AuthInfo {
+                via: "otp-session",
+                expires_at: Some(exp),
+            });
+        }
+        if !st.cfg.disable_static_token && ct_eq(cand.as_bytes(), st.cfg.token.as_bytes()) {
+            return Some(AuthInfo {
+                via: "static-token",
+                expires_at: None,
+            });
+        }
+    }
+    None
+}
+
+pub async fn authed(st: &AppState, headers: &HeaderMap) -> bool {
+    resolve_auth(st, headers).await.is_some()
+}
+
+async fn require_auth(st: &AppState, headers: &HeaderMap) -> ApiResult<()> {
+    if authed(st, headers).await {
         Ok(())
     } else {
-        Err(ApiError::unauthorized("a valid ogit token is required for this operation"))
+        Err(ApiError::unauthorized(
+            "authentication required: OTP session (POST /api/auth/login) or token",
+        ))
     }
+}
+
+pub fn client_ip(headers: &HeaderMap) -> String {
+    if let Some(v) = headers.get("cf-connecting-ip") {
+        if let Ok(s) = v.to_str() {
+            return s.trim().to_string();
+        }
+    }
+    if let Some(v) = headers.get("x-forwarded-for") {
+        if let Ok(s) = v.to_str() {
+            if let Some(first) = s.split(',').next() {
+                return first.trim().to_string();
+            }
+        }
+    }
+    "unknown".to_string()
 }
 
 fn basic_challenge() -> Response {
@@ -135,7 +189,7 @@ async fn readable_meta(
         Some(m) => m,
         None => return Err(ApiError::not_found(&format!("repository {name}"))),
     };
-    let authed = authed(headers, &st.cfg.token);
+    let authed = authed(&st, headers).await;
     if !meta.is_public() && !authed {
         return Err(ApiError::unauthorized(
             "this repository is private; provide the ogit token",
@@ -172,11 +226,146 @@ pub async fn healthz(State(st): State<AppState>) -> Json<Value> {
         "uptime_secs": st.started.elapsed().as_secs(),
         "base_path": st.cfg.base_path,
         "storage_prefix": st.cfg.ostore_prefix,
+        "otp_enabled": true,
+        "static_token_enabled": !st.cfg.disable_static_token,
     }))
 }
 
 pub async fn whoami(State(st): State<AppState>, headers: HeaderMap) -> Json<Value> {
-    Json(json!({ "authed": authed(&headers, &st.cfg.token) }))
+    let info = resolve_auth(&st, &headers).await;
+    Json(json!({
+        "authed": info.is_some(),
+        "via": info.as_ref().map(|i| i.via),
+        "expires_at": info.as_ref().and_then(|i| i.expires_at).map(|exp| {
+            chrono::DateTime::<chrono::Utc>::from_timestamp(exp as i64, 0)
+                .map(|d| d.to_rfc3339())
+        }),
+        "otp_enabled": true,
+        "static_token_enabled": !st.cfg.disable_static_token,
+    }))
+}
+
+#[derive(Deserialize)]
+pub struct LoginReq {
+    pub code: String,
+}
+
+fn session_cookie(st: &AppState, token: &str, max_age: u64, secure: bool) -> String {
+    let path = if st.cfg.base_path.is_empty() {
+        "/".to_string()
+    } else {
+        format!("{}/", st.cfg.base_path)
+    };
+    format!(
+        "ogit_sess={token}; Path={path}; Max-Age={max_age}; SameSite=Lax; HttpOnly{}",
+        if secure { "; Secure" } else { "" }
+    )
+}
+
+fn is_secure_request(headers: &HeaderMap, uri: &Uri) -> bool {
+    uri.scheme_str() == Some("https")
+        || headers
+            .get("x-forwarded-proto")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim() == "https")
+            .unwrap_or(false)
+}
+
+/// POST /api/auth/login — verify a 6-digit Authenticator OTP (replay- and
+/// rate-limit-protected) and issue a 14-day session token.
+pub async fn auth_login(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(req): Json<LoginReq>,
+) -> Response {
+    let ip = client_ip(&headers);
+    match st.auth.login(&req.code, &ip).await {
+        Ok((token, exp)) => {
+            let secure = is_secure_request(&headers, &uri);
+            let mut resp = Json(json!({
+                "status": "ok",
+                "token": token,
+                "via": "otp-session",
+                "expires_at": chrono::DateTime::<chrono::Utc>::from_timestamp(exp as i64, 0)
+                    .map(|d| d.to_rfc3339()),
+                "expires_in_days": 14,
+            }))
+            .into_response();
+            let h = resp.headers_mut();
+            if let Ok(v) = HeaderValue::from_str(&session_cookie(
+                &st,
+                &token,
+                crate::auth_otp::SESSION_TTL_SECS,
+                secure,
+            )) {
+                h.insert(header::SET_COOKIE, v);
+            }
+            h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            resp
+        }
+        Err(crate::auth_otp::LoginError::RateLimited(secs)) => {
+            tracing::warn!(ip = %ip, retry_after_secs = secs, "otp login rate limited");
+            let mut resp = (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({
+                    "error": format!("too many failed attempts; retry in {secs}s"),
+                    "code": "RATE_LIMITED",
+                })),
+            )
+                .into_response();
+            resp.headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from(secs));
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+        Err(crate::auth_otp::LoginError::Invalid) => {
+            tracing::warn!(ip = %ip, "otp login failed");
+            let mut resp = (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({
+                    "error": "invalid or already-used one-time code",
+                    "code": "INVALID_OTP",
+                })),
+            )
+                .into_response();
+            resp.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            );
+            resp
+        }
+    }
+}
+
+/// POST /api/auth/logout — revoke the presented session (if any).
+pub async fn auth_logout(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response {
+    for cand in candidate_tokens(&headers) {
+        st.auth.revoke_session(&cand).await;
+    }
+    let secure = is_secure_request(&headers, &uri);
+    let mut resp = Json(json!({ "status": "logged_out" })).into_response();
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&session_cookie(&st, "", 0, secure)) {
+        h.insert(header::SET_COOKIE, v);
+    }
+    h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    resp
+}
+
+/// GET /api/auth/verify — whoami alias with the same shape.
+pub async fn auth_verify(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+) -> Json<Value> {
+    whoami(State(st), headers).await
 }
 
 pub async fn help(State(st): State<AppState>) -> Json<Value> {
@@ -185,7 +374,7 @@ pub async fn help(State(st): State<AppState>) -> Json<Value> {
         "service": "ogit",
         "description": "Git hosting over ostore. Bare repositories live as ostore objects under <prefix>/<name>.git/; clone/push use Git Smart HTTP.",
         "clone_url_template": format!("https://<host>{base}/<repo>.git"),
-        "auth": "Read: public repos are anonymous, private repos need the ogit token. Write: always token (Bearer, X-Ogit-Token, or HTTP Basic password).",
+        "auth": "Primary: Authenticator OTP (POST /api/auth/login {code}) issues a 14-day session token usable as Bearer / X-Ogit-Token / HTTP Basic password for git. Legacy static token accepted unless OGIT_DISABLE_STATIC_TOKEN=1. Public repos: anonymous read; writes always need auth.",
         "storage_layout": {
             "bare_repo": format!("{}/<name>.git/** (objects, refs, HEAD, packed-refs)", st.cfg.ostore_prefix),
             "meta": format!("{}/<name>.meta.json", st.cfg.ostore_prefix),
@@ -193,6 +382,9 @@ pub async fn help(State(st): State<AppState>) -> Json<Value> {
         "endpoints": [
             "GET  /healthz",
             "GET  /api/whoami",
+            "POST /api/auth/login {code} (OTP → 14-day session token)",
+            "POST /api/auth/logout",
+            "GET  /api/auth/verify",
             "GET  /api/help",
             "GET  /api/repos",
             "POST /api/repos {name,description?,visibility?,default_branch?,init_readme?}",
@@ -215,7 +407,7 @@ pub async fn help(State(st): State<AppState>) -> Json<Value> {
 }
 
 pub async fn list_repos(State(st): State<AppState>, headers: HeaderMap) -> ApiResult<Json<Value>> {
-    let authed = authed(&headers, &st.cfg.token);
+    let authed = authed(&st, &headers).await;
     let prefix = st.cfg.ostore_prefix.clone();
     let top = st.store.list_top(&prefix).await?;
     let mut names: Vec<String> = Vec::new();
@@ -298,7 +490,7 @@ pub async fn create_repo(
     headers: HeaderMap,
     Json(req): Json<CreateReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let name = clean_name(&req.name)?;
     let visibility = check_visibility(req.visibility.as_deref().unwrap_or("private"))?;
     let default_branch = req
@@ -396,7 +588,7 @@ pub async fn patch_repo(
     Path(name): Path<String>,
     Json(req): Json<PatchReq>,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let name = clean_name(&name)?;
     let _guard = lock_repo(&st.locks, &name).await;
     let mut meta = match load_meta(&st, &name).await? {
@@ -425,7 +617,7 @@ pub async fn rename_repo(
     Path(name): Path<String>,
     Json(req): Json<RenameReq>,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let old = clean_name(&name)?;
     let new = clean_name(&req.new_name)?;
     if old == new {
@@ -469,7 +661,7 @@ pub async fn delete_repo(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let name = clean_name(&name)?;
     let _guard = lock_repo(&st.locks, &name).await;
     if load_meta(&st, &name).await?.is_none() {
@@ -648,7 +840,7 @@ pub async fn gc_repo(
     headers: HeaderMap,
     Path(name): Path<String>,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let name = clean_name(&name)?;
     let _guard = lock_repo(&st.locks, &name).await;
     let mut meta = match load_meta(&st, &name).await? {
@@ -750,7 +942,7 @@ pub async fn import_repo(
     headers: HeaderMap,
     Json(req): Json<ImportReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     validate_import_url(&req.url, st.cfg.import_allow_private)?;
     let name = match &req.name {
         Some(n) if !n.trim().is_empty() => clean_name(n)?,
@@ -801,7 +993,7 @@ pub async fn upload_commit(
     Path(name): Path<String>,
     mut mp: Multipart,
 ) -> ApiResult<Json<Value>> {
-    require_auth(&headers, &st.cfg.token)?;
+    require_auth(&st, &headers).await?;
     let name = clean_name(&name)?;
     let _guard = lock_repo(&st.locks, &name).await;
     let mut meta = match load_meta(&st, &name).await? {
@@ -973,23 +1165,43 @@ pub async fn fallback(
         Some(f) => f.to_string(),
         None => return ui::handler(headers).await,
     };
-    let Some(name_with_git) = first.strip_suffix(".git") else {
+    let first_decoded = urlencoding::decode(&first)
+        .map(|c| c.into_owned())
+        .unwrap_or_else(|_| first.clone());
+    let Some(name_with_git) = first_decoded.strip_suffix(".git") else {
         return ui::handler(headers).await;
     };
     let name = name_with_git.to_string();
     if !gitx::valid_repo_name(&name) {
         return text_response(StatusCode::NOT_FOUND, "repository not found\n");
     }
-    let rest_segs: Vec<&str> = segs.collect();
-    let rest = if rest_segs.is_empty() {
+    // Validate every remaining segment after percent-decoding: no traversal,
+    // separators, or control chars may reach git http-backend's PATH_INFO.
+    let mut decoded_segs: Vec<String> = Vec::new();
+    for seg in segs {
+        let decoded = urlencoding::decode(seg)
+            .map(|c| c.into_owned())
+            .unwrap_or_else(|_| seg.to_string());
+        if decoded.is_empty()
+            || decoded == "."
+            || decoded == ".."
+            || decoded.contains('/')
+            || decoded.contains('\\')
+            || decoded.chars().any(|c| c.is_control())
+        {
+            return text_response(StatusCode::BAD_REQUEST, "bad path\n");
+        }
+        decoded_segs.push(decoded);
+    }
+    let rest = if decoded_segs.is_empty() {
         String::new()
     } else {
-        format!("/{}", rest_segs.join("/"))
+        format!("/{}", decoded_segs.join("/"))
     };
     let query_raw = uri.query().unwrap_or("").to_string();
     let is_receive = rest.contains("git-receive-pack")
         || query_raw.contains("service=git-receive-pack");
-    let authed = authed(&headers, &st.cfg.token);
+    let authed = authed(&st, &headers).await;
 
     // Existence + visibility (meta first, bare listing fallback).
     let meta = match st.store.get_meta(&st.cfg.ostore_prefix, &name).await {

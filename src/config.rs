@@ -33,6 +33,28 @@ pub struct Config {
     /// Default author identity for web-upload commits when the form omits it.
     pub upload_author_name: String,
     pub upload_author_email: String,
+    /// Server-side TOTP secret file (0600). Never served over HTTP;
+    /// enroll/rotate with `ogit otp init|show` on the server.
+    pub totp_secret_file: PathBuf,
+    /// OGIT_DISABLE_STATIC_TOKEN=1 rejects the static OGIT_TOKEN entirely;
+    /// OTP-issued sessions are then the only client credential.
+    pub disable_static_token: bool,
+}
+
+/// Default TOTP secret location: $OGIT_TOTP_SECRET_FILE, else
+/// `<cache_root>/../totp.secret` (falling back to cache_root itself).
+pub fn default_totp_path(cache_root: &std::path::Path) -> PathBuf {
+    if let Ok(v) = env::var("OGIT_TOTP_SECRET_FILE") {
+        if !v.trim().is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    match cache_root.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && parent != std::path::Path::new("/") => {
+            parent.join("totp.secret")
+        }
+        _ => cache_root.join("totp.secret"),
+    }
 }
 
 fn env_nonempty(key: &str) -> Option<String> {
@@ -77,6 +99,11 @@ impl Config {
                 .map_err(|e| e.to_string())?
                 .join("cache"),
         };
+        let totp_secret_file = default_totp_path(&cache_root);
+        let disable_static_token = matches!(
+            env::var("OGIT_DISABLE_STATIC_TOKEN").as_deref(),
+            Ok("1") | Ok("true")
+        );
         Ok(Self {
             host,
             port,
@@ -95,6 +122,8 @@ impl Config {
                 .unwrap_or_else(|| "ogit web upload".to_string()),
             upload_author_email: env_nonempty("OGIT_UPLOAD_AUTHOR_EMAIL")
                 .unwrap_or_else(|| "upload@ogit.local".to_string()),
+            totp_secret_file,
+            disable_static_token,
         })
     }
 }

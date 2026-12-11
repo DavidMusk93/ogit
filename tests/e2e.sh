@@ -57,9 +57,10 @@ SCOPED=$(curl -sf -X POST -H "Authorization: Bearer $ROOT_TOKEN" -H 'Content-Typ
 echo "ok - scoped token minted"
 
 echo "== starting ogit on $OGIT_PORT (base /git)"
+printf 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ' > "$TMP/totp.secret"
 OSTORE_URL="$OSTORE_URL" OSTORE_TOKEN="$SCOPED" OGIT_TOKEN="$OGIT_TOKEN" \
 OGIT_HOST=127.0.0.1 OGIT_PORT="$OGIT_PORT" OGIT_BASE_PATH=/git \
-OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 \
+OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" \
 OGIT_UPLOAD_AUTHOR_NAME="E2E Tester" OGIT_UPLOAD_AUTHOR_EMAIL="e2e@example.com" \
   "$OGIT_BIN" >"$TMP/ogit.log" 2>&1 &
 OGIT_PID=$!
@@ -159,15 +160,67 @@ curl -sf "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
 git clone -q "http://ogit:$OGIT_TOKEN@127.0.0.1:$OGIT_PORT/git/mirror.git" "$TMP/work6"
 check "imported mirror has docs" test -f "$TMP/work6/docs/guide.md"
 
+
+echo "== OTP login: issue, replay-protect, session push, static disable"
+totp_py() { python3 - "$1" <<'PY'
+import hmac, hashlib, struct, time, base64, sys
+key = base64.b32decode("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")
+step = int(time.time()) // 30
+def code_for(st):
+    digest = hmac.new(key, struct.pack(">Q", st), hashlib.sha1).digest()
+    off = digest[-1] & 0x0F
+    return str((struct.unpack(">I", digest[off:off+4])[0] & 0x7FFFFFFF) % 10**6).zfill(6)
+if sys.argv[1] == "now":
+    print(code_for(step))
+else:
+    valid = {code_for(step-1), code_for(step), code_for(step+1)}
+    for cand in ["000000", "111111", "123456", "654321"]:
+        if cand not in valid:
+            print(cand); break
+PY
+}
+OTP_CODE=$(totp_py now)
+WRONG_CODE=$(totp_py wrong)
+check "wrong OTP rejected (401)" eq "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$WRONG_CODE\"}" "$OGIT_URL/git/api/auth/login")" "401"
+LOGIN_JSON=$(curl -sf -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$OTP_CODE\"}" "$OGIT_URL/git/api/auth/login")
+SESS=$(echo "$LOGIN_JSON" | jq -r .token)
+check "OTP login issues 64-hex session" eq "$(printf %s "$SESS" | wc -c | tr -d ' ')" "64"
+check "OTP replay rejected (401)" eq "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -d "{\"code\":\"$OTP_CODE\"}" "$OGIT_URL/git/api/auth/login")" "401"
+check "whoami via otp-session" eq "$(curl -s -H "Authorization: Bearer $SESS" "$OGIT_URL/git/api/whoami" | jq -r .via)" "otp-session"
+check "whoami via static-token (legacy still on)" eq "$(curl -s "${AUTH[@]}" "$OGIT_URL/git/api/whoami" | jq -r .via)" "static-token"
+check "session token stored hashed only" bash -c '! grep -qF -- "$0" "$1"' "$SESS" "$TMP/sessions.json"
+# git push to the private repo using only the OTP session as Basic password
+git clone -q "http://ogit:$SESS@127.0.0.1:$OGIT_PORT/git/secret.git" "$TMP/work7" 2>/dev/null
+cd "$TMP/work7"; git config user.name OTP; git config user.email otp@example.com
+echo otp > otp.txt; git add otp.txt; git commit -qm "otp session push"
+git push -q "http://ogit:$SESS@127.0.0.1:$OGIT_PORT/git/secret.git" main 2>"$TMP/push-otp.log" || { cat "$TMP/push-otp.log"; echo "FAIL - otp session push"; exit 1; }
+check "git push with OTP session token" test -f otp.txt
+# FE serves the OTP login UI
+check "FE has OTP login modal" grep -q "One-time code" <(curl -sf "$OGIT_URL/git/")
+# restart with static token disabled: static dies, session survives
+kill "$OGIT_PID"; sleep 0.5
+OSTORE_URL="$OSTORE_URL" OSTORE_TOKEN="$SCOPED" OGIT_TOKEN="$OGIT_TOKEN" \
+OGIT_HOST=127.0.0.1 OGIT_PORT="$OGIT_PORT" OGIT_BASE_PATH=/git \
+OGIT_CACHE="$TMP/ogit-cache" OGIT_IMPORT_ALLOW_PRIVATE=1 OGIT_TOTP_SECRET_FILE="$TMP/totp.secret" \
+OGIT_DISABLE_STATIC_TOKEN=1 \
+OGIT_UPLOAD_AUTHOR_NAME="E2E Tester" OGIT_UPLOAD_AUTHOR_EMAIL="e2e@example.com" \
+  "$OGIT_BIN" >"$TMP/ogit2.log" 2>&1 &
+OGIT_PID=$!
+for i in $(seq 1 50); do curl -sf "$OGIT_URL/git/healthz" >/dev/null && break; sleep 0.2; done
+check "static token rejected when disabled" eq "$(curl -s "${AUTH[@]}" "$OGIT_URL/git/api/whoami" | jq -r .authed)" "false"
+check "session survives restart + static-disable" eq "$(curl -s -H "Authorization: Bearer $SESS" "$OGIT_URL/git/api/whoami" | jq -r .via)" "otp-session"
+check "healthz reports static disabled" eq "$(curl -s "$OGIT_URL/git/healthz" | jq -r .static_token_enabled)" "false"
+AUTHSESS=(-H "Authorization: Bearer $SESS")
+
 echo "== gc + rename + delete"
-curl -sf "${AUTH[@]}" -X POST "$OGIT_URL/git/api/repos/demo/gc" | jq -e '.bytes_before >= 0' >/dev/null
+curl -sf "${AUTHSESS[@]}" -X POST "$OGIT_URL/git/api/repos/demo/gc" | jq -e '.bytes_before >= 0' >/dev/null
 check "gc ok" test $? -eq 0
-curl -sf "${AUTH[@]}" -X POST -H 'Content-Type: application/json' -d '{"new_name":"demo2"}' \
+curl -sf "${AUTHSESS[@]}" -X POST -H 'Content-Type: application/json' -d '{"new_name":"demo2"}' \
   "$OGIT_URL/git/api/repos/demo/rename" | jq -e '.name=="demo2"' >/dev/null
 check "rename ok" test $? -eq 0
 check "clone after rename" bash -c "git ls-remote '$OGIT_URL/git/demo2.git' >/dev/null 2>&1"
-curl -sf "${AUTH[@]}" -X DELETE "$OGIT_URL/git/api/repos/secret" >/dev/null
-check "deleted repo gone" eq "$(curl -s "${AUTH[@]}" -o /dev/null -w '%{http_code}' "$OGIT_URL/git/api/repos/secret")" "404"
+curl -sf "${AUTHSESS[@]}" -X DELETE "$OGIT_URL/git/api/repos/secret" >/dev/null
+check "deleted repo gone" eq "$(curl -s "${AUTHSESS[@]}" -o /dev/null -w '%{http_code}' "$OGIT_URL/git/api/repos/secret")" "404"
 check "deleted repo not cloneable" bash -c "! git ls-remote '$OGIT_URL/git/secret.git' >/dev/null 2>&1"
 
 echo "== storage verified in ostore (bare objects present under git/)"

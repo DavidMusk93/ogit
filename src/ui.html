@@ -202,7 +202,7 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
     </a>
     <div class="spacer"></div>
     <input class="search-input" id="search" type="search" placeholder="Search repositories…" autocomplete="off">
-    <button class="btn" id="token-btn" title="Access token"></button>
+    <button class="btn" id="token-btn" title="OTP login"></button>
     <button class="btn" id="import-btn">Import</button>
     <button class="btn primary" id="new-btn">New repository</button>
   </div>
@@ -220,6 +220,8 @@ const app = document.getElementById("app");
 const searchEl = document.getElementById("search");
 let state = {
   authed: false,
+  authVia: null,
+  authExpires: null,
   repos: null,
   filter: "",
   detail: null,      // current repo detail
@@ -278,18 +280,29 @@ async function api(path, opts={}){
   return data;
 }
 async function refreshAuth(){
-  try { const w = await api("/whoami"); state.authed = !!w.authed; }
-  catch(e){ state.authed = false; }
+  try {
+    const w = await api("/whoami");
+    state.authed = !!w.authed;
+    state.authVia = w.via || null;
+    state.authExpires = w.expires_at || null;
+  } catch(e){ state.authed = false; state.authVia = null; state.authExpires = null; }
   renderTokenBtn();
 }
 function renderTokenBtn(){
   const b = $("#token-btn");
-  if (state.authed){
+  const lockSvg = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor"/></svg>';
+  if (state.authed && state.authVia === "otp-session"){
     b.classList.add("authed");
-    b.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg> Token saved';
+    b.innerHTML = lockSvg + " OTP session";
+    b.title = "OTP session active" + (state.authExpires ? " · expires " + fmtDate(state.authExpires) : "") + " — click to manage";
+  } else if (state.authed){
+    b.classList.add("authed");
+    b.innerHTML = lockSvg + " Static token";
+    b.title = "Authenticated with the legacy static token — click to switch to OTP login";
   } else {
     b.classList.remove("authed");
-    b.innerHTML = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/><circle cx="12" cy="16" r="1.6" fill="currentColor"/></svg> Enter token';
+    b.innerHTML = lockSvg + " OTP login";
+    b.title = "Log in with your Authenticator one-time code";
   }
 }
 function navigate(url){
@@ -425,7 +438,7 @@ function skeleton(rows){
 function errorBanner(err, retryFn){
   const locked = err.status === 401;
   return '<div class="banner ' + (locked ? "warn" : "err") + '"><span>' + esc(err.message || "Request failed") + "</span>" +
-    (locked ? '<button class="btn small" onclick="openTokenModal()">Enter token</button>' : "") +
+    (locked ? '<button class="btn small" onclick="openTokenModal()">OTP login</button>' : "") +
     (retryFn ? '<button class="btn small" onclick="window.__retry && window.__retry()">Retry</button>' : "") +
     "</div>";
 }
@@ -455,7 +468,7 @@ async function renderList(){
   const list = (data.repos||[]).filter(r => !q || r.name.toLowerCase().includes(q) || (r.description||"").toLowerCase().includes(q));
   let html = "";
   if (!state.authed){
-    html += '<div class="banner info"><span>Public repositories are shown. <button class="btn small" onclick="openTokenModal()">Enter token</button> to see private repos and enable push / upload.</span></div>';
+    html += '<div class="banner info"><span>Public repositories are shown. <button class="btn small" onclick="openTokenModal()">OTP login</button> to see private repos and enable push / upload.</span></div>';
   }
   if (list.length === 0){
     html += '<div class="card"><div class="empty"><div class="big">' + (q ? "No repositories match your search" : "No repositories yet") + '</div>' +
@@ -887,37 +900,105 @@ function openModal(html){
 function closeModal(){ $("#modal-root").innerHTML = ""; }
 
 function openTokenModal(){
-  openModal(`<h2>Access token</h2><div class="sub">Your ogit token enables private repositories, push, upload and repository management. It is stored only in this browser.</div>
-    <div class="field"><label>Token</label><input class="inp" id="tk-val" type="password" placeholder="ogit access token" autocomplete="off"></div>
-    <div class="field" id="tk-status"></div>
-    <div class="modal-actions">
-      <button class="btn" id="tk-clear">Remove token</button>
-      <button class="btn" onclick="closeModal()">Cancel</button>
-      <button class="btn primary" id="tk-save">Save token</button>
-    </div>`);
+  const already = state.authed;
+  openModal(`<h2>${already ? "Session" : "OTP login"}</h2>
+    <div class="sub">${already
+      ? "You are authenticated. Your session token (or the ogit_sess cookie) authorizes this browser and works as the password for <span class=\"mono\">git clone/push</span>."
+      : "Enter the 6-digit code from your Authenticator app (issuer <b>ogit</b>). A successful login issues a <b>14-day session token</b> used by this browser and as the password for git operations. Each code can be used only once."}</div>
+    <div id="tk-authed-box" style="display:${already ? "block" : "none"}">
+      <div class="banner info" style="margin-bottom:12px"><span>Authenticated via <b>${esc(state.authVia || "token")}</b>${state.authExpires ? " · expires " + esc(fmtDate(state.authExpires)) : ""}</span></div>
+      <div class="field"><label>Session token (for git)</label>
+        <div class="rowline"><input class="inp mono" id="tk-current" readonly style="flex:1" value="${esc(token() ? token().slice(0,10) + "…" : "(cookie session)")}">
+        <button class="btn small" id="tk-copy">Copy</button></div>
+        <div class="hint">Use as <span class="mono">https://ogit:&lt;token&gt;@&lt;host&gt;/git/&lt;repo&gt;.git</span> or paste into the clone box's "with token" toggle.</div></div>
+      <div class="modal-actions" style="margin-top:6px"><button class="btn danger" id="tk-logout">Log out (revoke session)</button><button class="btn primary" onclick="closeModal()">Done</button></div>
+    </div>
+    <div id="tk-otp-box" style="display:${already ? "none" : "block"}">
+      <div class="field"><label>One-time code</label>
+        <input class="inp mono" id="tk-otp" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456" style="font-size:22px;letter-spacing:.35em;text-align:center">
+        <div class="hint">6 digits from your authenticator app. Submits automatically.</div></div>
+      <div class="field" id="tk-status"></div>
+      <div class="modal-actions"><button class="btn" onclick="closeModal()">Cancel</button><button class="btn primary" id="tk-login">Verify &amp; log in</button></div>
+    </div>
+    <details style="margin-top:16px">
+      <summary class="small muted" style="cursor:pointer">Legacy static token (break-glass only)</summary>
+      <div class="field" style="margin-top:10px"><label>Static token</label><input class="inp" id="tk-val" type="password" placeholder="legacy ogit token" autocomplete="off">
+      <div class="hint">Only if OTP enrollment is unavailable. Prefer OTP sessions; disable static tokens server-side once enrolled.</div></div>
+      <div class="modal-actions" style="margin-top:8px"><button class="btn" id="tk-clear">Remove saved token</button><button class="btn" id="tk-save">Save static token</button></div>
+    </details>`);
+  const statusEl = $("#tk-status");
+  const doLogout = async ()=>{
+    try { await api("/auth/logout", {method:"POST"}); } catch(e){}
+    localStorage.removeItem("ogit_token");
+    state.authed = false; state.authVia = null; state.authExpires = null;
+    renderTokenBtn();
+    toast("Logged out — session revoked");
+    closeModal(); render();
+  };
+  const loBtn = $("#tk-logout");
+  if (loBtn) loBtn.addEventListener("click", doLogout);
+  const cpBtn = $("#tk-copy");
+  if (cpBtn) cpBtn.addEventListener("click", ()=>{
+    const t = token();
+    if (t) navigator.clipboard.writeText(t).then(()=>toast("Session token copied")).catch(()=>toast("Copy failed", true));
+    else toast("This browser uses the HttpOnly cookie session; use the clone box toggle instead", true);
+  });
+  const doOtpLogin = async ()=>{
+    const raw = $("#tk-otp").value.replace(/\s/g, "");
+    if (!/^\d{6}$/.test(raw)){ statusEl.innerHTML = '<span class="tiny" style="color:var(--danger)">Enter the 6-digit code</span>'; return; }
+    const btn = $("#tk-login"); btn.disabled = true; btn.innerHTML = '<span class="spin"></span> Verifying…';
+    try {
+      const r = await api("/auth/login", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({code: raw})});
+      if (r.token) localStorage.setItem("ogit_token", r.token);
+      state.authed = true; state.authVia = "otp-session"; state.authExpires = r.expires_at || null;
+      renderTokenBtn();
+      toast("OTP login successful");
+      closeModal(); render();
+    } catch(e){
+      statusEl.innerHTML = '<span class="tiny" style="color:var(--danger)">' + esc(e.message) + "</span>";
+      $("#tk-otp").value = "";
+      $("#tk-otp").focus();
+      btn.disabled = false; btn.textContent = "Verify & log in";
+    }
+  };
+  const otpInput = $("#tk-otp");
+  if (otpInput){
+    otpInput.addEventListener("input", ()=>{
+      const v = otpInput.value.replace(/[^0-9]/g, "").slice(0,6);
+      otpInput.value = v;
+      if (v.length === 6) doOtpLogin();
+    });
+    otpInput.addEventListener("keydown", e=>{ if (e.key === "Enter") doOtpLogin(); });
+    const loginBtn = $("#tk-login");
+    if (loginBtn) loginBtn.addEventListener("click", doOtpLogin);
+    setTimeout(()=>otpInput.focus(), 40);
+  }
   $("#tk-save").addEventListener("click", async ()=>{
     const v = $("#tk-val").value.trim();
-    const st = $("#tk-status");
-    if (!v){ st.innerHTML = '<span class="tiny" style="color:var(--danger)">Token is empty</span>'; return; }
+    if (!v){ toast("Token is empty", true); return; }
     localStorage.setItem("ogit_token", v);
     try {
       const w = await api("/whoami");
-      if (w.authed){ state.authed = true; renderTokenBtn(); toast("Token accepted"); closeModal(); render(); }
-      else { localStorage.removeItem("ogit_token"); st.innerHTML = '<span class="tiny" style="color:var(--danger)">Token was not accepted by the server.</span>'; }
-    } catch(e){ localStorage.removeItem("ogit_token"); st.innerHTML = '<span class="tiny" style="color:var(--danger)">' + esc(e.message) + "</span>"; }
+      if (w.authed){
+        state.authed = true; state.authVia = w.via; state.authExpires = w.expires_at || null;
+        renderTokenBtn(); toast("Static token accepted (legacy)"); closeModal(); render();
+      } else {
+        localStorage.removeItem("ogit_token");
+        toast("Token was not accepted by the server", true);
+      }
+    } catch(e){ localStorage.removeItem("ogit_token"); toast(e.message, true); }
   });
   $("#tk-clear").addEventListener("click", ()=>{
     localStorage.removeItem("ogit_token");
-    state.authed = false; renderTokenBtn();
-    toast("Token removed");
+    state.authed = false; state.authVia = null; state.authExpires = null;
+    renderTokenBtn();
+    toast("Saved token removed (server session unchanged — use Log out to revoke)");
     closeModal(); render();
   });
-  $("#tk-val").addEventListener("keydown", e=>{ if (e.key === "Enter") $("#tk-save").click(); });
 }
-
 function requireAuthed(){
   if (state.authed) return true;
-  toast("Enter your ogit token first", true);
+  toast("Log in with OTP first", true);
   openTokenModal();
   return false;
 }

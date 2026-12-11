@@ -709,6 +709,7 @@ async fn commit_files_inner(
         return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {branch}")));
     }
     let target = normalize_rel_path(&opts.target_path)?;
+    validate_author(&opts.author_name, &opts.author_email)?;
     let message = opts.message.trim();
     if message.is_empty() {
         return Err(ApiError::bad_request("INVALID_MESSAGE", "commit message must not be empty"));
@@ -1004,4 +1005,30 @@ mod tests {
         assert!(normalize_rel_path("a:b").is_err());
         assert_eq!(valid_upload_basename("dir\\win.txt").unwrap(), "win.txt");
     }
+}
+
+/// Reject author identities that could be parsed as git command-line options
+/// or corrupt commit headers (values are passed as argv, never via shell,
+/// but a leading '-' or embedded '<' '>' / newlines are still refused).
+fn validate_author(name: &str, email: &str) -> ApiResult<()> {
+    let name = name.trim();
+    let email = email.trim();
+    let bad = |what: &str| ApiError::bad_request("INVALID_AUTHOR", format!("invalid author {what}"));
+    if name.is_empty() || name.len() > 100 || name.starts_with('-') {
+        return Err(bad("name"));
+    }
+    if name.chars().any(|c| c.is_control() || c == '<' || c == '>') {
+        return Err(bad("name"));
+    }
+    if email.len() > 254 || email.starts_with('-') || email.matches('@').count() != 1 {
+        return Err(bad("email"));
+    }
+    let (local, domain) = email.split_once('@').unwrap();
+    if local.is_empty() || domain.is_empty() || !domain.contains('.') {
+        return Err(bad("email"));
+    }
+    if email.chars().any(|c| c.is_control() || c.is_whitespace() || matches!(c, '<' | '>' | ';' | ',' | '"' | '\'')) {
+        return Err(bad("email"));
+    }
+    Ok(())
 }
