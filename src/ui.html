@@ -22,12 +22,19 @@
   --shadow-card:0 1px 2px rgba(15,23,42,.04);
   --shadow-pop:0 18px 48px rgba(15,23,42,.18),0 3px 10px rgba(15,23,42,.08);
   --ease-spring:cubic-bezier(.16,1,.3,1);
+  /* Fluid type scale + gutters (wide-screen lesson: width alone is not
+     utilization — type must scale with the viewport and rows must fill). */
+  --fs-body:clamp(13.5px,.5vw + 7px,16px);
+  --fs-title:clamp(20px,1vw + 9px,27px);
+  --fs-h2:clamp(17px,.8vw + 6px,22px);
+  --fs-mono:clamp(11.5px,.35vw + 6px,13.5px);
+  --pad-inline:clamp(16px,2.6vw,48px);
   --font-sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue","PingFang SC","Microsoft YaHei",sans-serif;
   --font-mono:ui-monospace,"SF Mono",Menlo,Consolas,monospace;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html,body{height:100%}
-body{font-family:var(--font-sans);background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+body{font-family:var(--font-sans);font-size:var(--fs-body);background:var(--bg);color:var(--ink);min-height:100vh;display:flex;flex-direction:column;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
 button,.btn,input,select,textarea{font-family:inherit}
 button,.btn{-webkit-appearance:none;appearance:none;touch-action:manipulation;cursor:pointer}
 .btn{transition:transform .12s var(--ease-spring),background-color .15s,color .15s,border-color .15s,box-shadow .15s}
@@ -39,15 +46,15 @@ a:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--
 
 /* header — frosted material */
 .topbar{position:sticky;top:0;z-index:40;background:rgba(245,245,247,.72);backdrop-filter:blur(20px) saturate(180%);-webkit-backdrop-filter:blur(20px) saturate(180%);border-bottom:1px solid var(--border)}
-.topbar-in{max-width:1080px;margin:0 auto;padding:10px 20px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.topbar-in{padding:10px var(--pad-inline);display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .logo{display:flex;align-items:center;gap:10px;color:var(--ink);font-weight:700;font-size:18px;letter-spacing:-.02em}
 .logo:hover{text-decoration:none}
 .logo svg{flex:none;display:block}
 .logo .tag{font-weight:400;font-size:12px;color:var(--ink2);margin-left:2px;letter-spacing:0}
 .topbar .spacer{flex:1}
-.search-input{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:rgba(255,255,255,.7);padding:0 14px;width:200px;font-size:13px;color:var(--ink);outline:none;transition:border-color .15s,background-color .15s,box-shadow .15s}
+.search-input{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:rgba(255,255,255,.7);padding:0 14px;width:clamp(160px,18vw,330px);font-size:calc(var(--fs-body)*.92);color:var(--ink);outline:none;transition:border-color .15s,background-color .15s,box-shadow .15s}
 .search-input:focus{border-color:var(--accent);background:#fff;box-shadow:0 0 0 3px var(--accent-ring)}
-.btn{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;color:var(--ink);padding:0 16px;font-size:13px;font-weight:500;display:inline-flex;align-items:center;gap:6px}
+.btn{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;color:var(--ink);padding:0 16px;font-size:clamp(12.5px,calc(var(--fs-body)*.9),14.5px);font-weight:500;display:inline-flex;align-items:center;gap:6px}
 .btn:hover{background:var(--hover)}
 .btn.primary{background:var(--accent);border-color:transparent;color:#fff}
 .btn.primary:hover{background:var(--accent-hover)}
@@ -59,7 +66,7 @@ a:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--
 .status-dot{width:7px;height:7px;border-radius:50%;background:currentColor;flex:none}
 
 /* layout — 8pt rhythm */
-.wrap{max-width:1080px;width:100%;margin:0 auto;padding:24px 20px 64px;flex:1}
+.wrap{width:100%;padding:16px var(--pad-inline) 40px;flex:1}
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-card);box-shadow:var(--shadow-card)}
 .muted{color:var(--ink2)} .small{font-size:12.5px} .tiny{font-size:11.5px}
 .pill{display:inline-flex;align-items:center;gap:5px;height:20px;padding:0 8px;border-radius:var(--radius-pill);font-size:11px;font-weight:600;letter-spacing:.01em}
@@ -71,12 +78,12 @@ a:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--
 .rowline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 
 /* repo list */
-.repo-row{display:flex;align-items:center;gap:14px;padding:14px 20px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
+.repo-row{display:flex;align-items:center;gap:14px;padding:10px 18px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
 .repo-row:last-child{border-bottom:none}
 .repo-row:hover{background:var(--hover)}
 .repo-ico{width:38px;height:38px;flex:none;border-radius:12px;background:var(--accent-soft);display:flex;align-items:center;justify-content:center;color:var(--accent)}
-.repo-name{font-size:16px;font-weight:600;letter-spacing:-.01em}
-.repo-desc{font-size:13px;color:var(--ink2);margin-top:1px}
+.repo-name{font-size:calc(var(--fs-body)*1.12);font-weight:600;letter-spacing:-.01em}
+.repo-desc{font-size:calc(var(--fs-body)*.92);color:var(--ink2);margin-top:1px}
 .repo-meta{margin-left:auto;text-align:right;font-size:12.5px;color:var(--ink3);flex:none;line-height:1.5}
 .icon-btn{width:28px;height:28px;border-radius:50%;border:1px solid transparent;background:transparent;color:var(--ink2);display:inline-flex;align-items:center;justify-content:center;flex:none;transition:transform .12s var(--ease-spring),background-color .15s,color .15s}
 .icon-btn:hover{background:rgba(15,23,42,.06);color:var(--ink)}
@@ -84,20 +91,20 @@ a:focus-visible,button:focus-visible,.tab:focus-visible{outline:2px solid var(--
 
 /* repo header */
 .repo-head{margin-bottom:12px}
-.repo-title{font-size:22px;font-weight:700;letter-spacing:-.025em;display:flex;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.25}
+.repo-title{font-size:var(--fs-title);font-weight:700;letter-spacing:-.025em;display:flex;align-items:center;gap:10px;flex-wrap:wrap;line-height:1.25}
 .clone-box{display:flex;gap:8px;margin-top:12px;flex-wrap:wrap;align-items:center}
-.clone-input{flex:1;min-width:280px;height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;padding:0 16px;font-family:var(--font-mono);font-size:12.5px;color:var(--ink)}
+.clone-input{flex:1;min-width:280px;height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;padding:0 16px;font-family:var(--font-mono);font-size:var(--fs-mono);color:var(--ink)}
 .tabs{display:flex;gap:4px;margin-top:16px;border-bottom:1px solid var(--border)}
 .tab{height:36px;padding:0 16px;border:none;background:none;font-size:14px;font-weight:500;color:var(--ink2);border-bottom:2px solid transparent;margin-bottom:-1px;transition:color .15s,border-color .15s}
 .tab:hover{color:var(--ink)}
 .tab.active{color:var(--ink);font-weight:600;border-bottom-color:var(--accent)}
 
 /* file table — fixed layout, no jitter */
-.commit-bar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);padding:10px 16px;margin-bottom:12px;font-size:13px}
+.commit-bar{display:flex;align-items:center;gap:10px;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);padding:8px 14px;margin-bottom:12px;font-size:calc(var(--fs-body)*.92)}
 .avatar{width:26px;height:26px;border-radius:50%;background:linear-gradient(135deg,#0071E3,#42A5F5);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:11px;font-weight:700;flex:none}
-.mono{font-family:var(--font-mono);font-size:12px}
+.mono{font-family:var(--font-mono);font-size:var(--fs-mono)}
 table.files{width:100%;border-collapse:collapse;table-layout:fixed;background:var(--card);border:1px solid var(--border);border-radius:var(--radius-md);overflow:hidden;box-shadow:var(--shadow-card)}
-table.files td{padding:8px 16px;border-bottom:1px solid var(--hairline);font-size:13.5px;vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+table.files td{padding:7px 16px;border-bottom:1px solid var(--hairline);font-size:calc(var(--fs-body)*.94);vertical-align:middle;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 table.files tr:last-child td{border-bottom:none}
 table.files tr.data:hover td{background:var(--hover)}
 .fname a{color:var(--ink);font-weight:500}
@@ -105,17 +112,29 @@ table.files tr.data:hover td{background:var(--hover)}
 .fsize{text-align:right;color:var(--ink3);font-size:12px;width:110px}
 .ficon{width:54px;text-align:center;color:var(--ink3);padding-left:16px;padding-right:4px}
 .crumb{font-size:14px;margin:4px 0 12px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.code-grid{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);align-items:start}
+.code-main{min-width:0}
+.code-side{min-width:0}
+.code-side .readme{margin-top:0}
+@media (min-width:1200px){
+  .code-grid:has(> .code-side > .readme){grid-template-columns:minmax(0,1.65fr) minmax(340px,1fr)}
+}
+.set-grid{display:grid;gap:16px;grid-template-columns:minmax(0,1fr);margin-bottom:16px}
+.set-grid .set-card{margin-bottom:0}
+@media (min-width:1100px){ .set-grid{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)} }
+.stat-strip{margin:2px 2px 14px;font-size:calc(var(--fs-body)*.9);color:var(--ink2);display:flex;gap:18px;flex-wrap:wrap}
+.stat-strip b{color:var(--ink);font-weight:600}
 select.branchsel{height:var(--control-h);border-radius:var(--radius-pill);border:1px solid var(--border);background:#fff;padding:0 12px;font-size:13px;font-family:var(--font-mono);max-width:240px}
 select.branchsel:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-ring)}
 
 /* README / markdown-lite */
-.readme{margin-top:16px;padding:26px 30px}
-.readme h1{font-size:24px;letter-spacing:-.02em;border-bottom:1px solid var(--hairline);padding-bottom:10px;margin:6px 0 14px}
-.readme h2{font-size:19px;letter-spacing:-.015em;border-bottom:1px solid var(--hairline);padding-bottom:6px;margin:22px 0 10px}
+.readme{margin-top:16px;padding:18px 22px}
+.readme h1{font-size:clamp(21px,1vw + 8px,28px);letter-spacing:-.02em;border-bottom:1px solid var(--hairline);padding-bottom:10px;margin:6px 0 14px}
+.readme h2{font-size:var(--fs-h2);letter-spacing:-.015em;border-bottom:1px solid var(--hairline);padding-bottom:6px;margin:22px 0 10px}
 .readme h3{font-size:15px;margin:18px 0 8px}
 .readme h4{font-size:14px;margin:14px 0 6px}
-.readme p{font-size:14px;line-height:1.65;margin:10px 0}
-.readme ul,.readme ol{margin:10px 0 10px 24px;font-size:14px;line-height:1.65}
+.readme p{font-size:calc(var(--fs-body)*1.02);line-height:1.65;margin:8px 0;max-width:88ch}
+.readme ul,.readme ol{margin:8px 0 8px 24px;font-size:calc(var(--fs-body)*1.02);line-height:1.65;max-width:88ch}
 .readme blockquote{border-left:3px solid var(--honey);background:var(--honey-soft);padding:8px 14px;margin:12px 0;border-radius:0 var(--radius-sm) var(--radius-sm) 0;font-size:14px}
 .readme code{font-family:var(--font-mono);font-size:12px;background:rgba(15,23,42,.06);border-radius:5px;padding:1px 5px}
 .readme pre{background:#1D1D1F;color:#F5F5F7;border-radius:var(--radius-md);padding:16px 18px;overflow-x:auto;margin:12px 0}
@@ -127,17 +146,17 @@ select.branchsel:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 
 
 /* blob */
 .blob-head{display:flex;align-items:center;gap:10px;padding:12px 18px;border-bottom:1px solid var(--hairline);font-size:13px;flex-wrap:wrap}
-.codeview{overflow-x:auto;font-family:var(--font-mono);font-size:12.5px;line-height:1.6}
+.codeview{overflow-x:auto;font-family:var(--font-mono);font-size:var(--fs-mono);line-height:1.6}
 .codeview table{border-collapse:collapse;width:100%}
 .codeview td{padding:0 12px;vertical-align:top;white-space:pre}
 .codeview td.ln{text-align:right;color:var(--ink3);user-select:none;width:52px;background:rgba(15,23,42,.025);border-right:1px solid var(--hairline)}
 .codeview tr:hover td{background:rgba(0,113,227,.045)}
 
 /* commits */
-.commit-row{display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
+.commit-row{display:flex;align-items:center;gap:12px;padding:10px 18px;border-bottom:1px solid var(--hairline);transition:background-color .15s}
 .commit-row:last-child{border-bottom:none}
 .commit-row:hover{background:var(--hover)}
-.commit-subj{font-weight:600;font-size:15px;color:var(--ink)}
+.commit-subj{font-weight:600;font-size:calc(var(--fs-body)*1.06);color:var(--ink)}
 .commit-subj:hover{color:var(--accent);text-decoration:none}
 .sha-chip{font-family:var(--font-mono);font-size:11.5px;background:rgba(15,23,42,.05);border-radius:6px;padding:3px 8px;color:var(--ink2);cursor:pointer;border:1px solid transparent;transition:transform .12s var(--ease-spring),color .15s,border-color .15s}
 .sha-chip:hover{color:var(--accent);border-color:var(--accent-ring)}
@@ -190,14 +209,14 @@ select.inp{height:38px}
 .otp-input:focus-visible{outline:none}
 
 /* settings */
-.set-card{padding:22px 24px;margin-bottom:16px}
+.set-card{padding:18px 20px;margin-bottom:16px}
 .set-card h3{font-size:16px;letter-spacing:-.01em;margin-bottom:4px}
 .set-card .sub{font-size:13px;color:var(--ink2);margin-bottom:16px;line-height:1.55}
 .danger-zone{border-color:rgba(198,40,40,.3)}
 .danger-zone h3{color:var(--danger)}
 
 /* empty / loading / error */
-.empty{padding:56px 24px;text-align:center;color:var(--ink2)}
+.empty{padding:36px 24px;text-align:center;color:var(--ink2)}
 .empty .big{font-size:17px;font-weight:600;color:var(--ink);margin-bottom:6px}
 .skel{height:66px;border-bottom:1px solid var(--hairline);background:linear-gradient(90deg,transparent,rgba(15,23,42,.03),transparent);background-size:200% 100%;animation:shim 1.4s infinite}
 @keyframes shim{0%{background-position:200% 0}100%{background-position:-200% 0}}
@@ -218,9 +237,9 @@ footer{text-align:center;color:var(--ink3);font-size:12px;padding:18px}
 
 @media (max-width:640px){
   .search-input{width:130px}
+  .wrap{padding:12px 12px 36px}
   .repo-meta{display:none}
   .readme{padding:20px 18px}
-  .wrap{padding:16px 12px 50px}
   .topbar-in{padding:10px 12px}
   .otp-slot{height:46px;font-size:20px;border-radius:8px}
   .otp-slot.active::after{height:20px}
@@ -537,9 +556,14 @@ async function renderList(){
   renderTokenBtn();
   const q = state.filter.toLowerCase();
   const list = (data.repos||[]).filter(r => !q || r.name.toLowerCase().includes(q) || (r.description||"").toLowerCase().includes(q));
+  const totSize = (data.repos||[]).reduce((a,r)=>a+(r.size_bytes||0),0);
+  const totPub = (data.repos||[]).filter(r=>r.visibility==="public").length;
   let html = "";
   if (!state.authed){
     html += '<div class="banner info"><span>当前显示公开仓库。<button class="btn small" onclick="openTokenModal()">OTP 登录</button> 后可见私有仓库，并可推送与上传。</span></div>';
+  }
+  if ((data.repos||[]).length){
+    html += `<div class="stat-strip"><span>共 <b>${data.repos.length}</b> 个仓库</span><span>公开 <b>${totPub}</b></span><span>私有 <b>${data.repos.length - totPub}</b></span><span>总大小 <b>${fmtSize(totSize)}</b></span></div>`;
   }
   if (list.length === 0){
     html += '<div class="card"><div class="empty"><div class="big">' + (q ? "没有匹配的仓库" : "暂无仓库") + '</div>' +
@@ -579,6 +603,13 @@ function repoHeader(detail, tab){
       ${state.authed ? `<button class="btn" id="upload-open">上传文件</button>` : ""}
     </div>
     ${detail.description ? `<div class="muted" style="margin-top:8px;font-size:14px">${esc(detail.description)}</div>` : ""}
+    <div class="stat-strip">
+      <span>大小 <b>${fmtSize(detail.size_bytes)}</b></span>
+      <span>分支 <b>${(detail.branches||[]).length}</b></span>
+      <span>标签 <b>${(detail.tags||[]).length}</b></span>
+      <span>默认分支 <b class="mono">${esc(detail.default_branch || "—")}</b></span>
+      <span>更新于 <b>${esc(ago(detail.updated_at))}</b></span>
+    </div>
     <div class="clone-box">
       <input class="clone-input" id="clone-url" readonly value="${esc(cloneUrl(name))}" onclick="this.select()">
       <button class="btn small" id="clone-copy">复制</button>
@@ -674,7 +705,7 @@ async function renderCode(route){
       <a class="small" href="${repoUrl(detail.name,"commits")}" data-nav>提交历史</a>
     </div>`;
   }
-  html += '<table class="files">';
+  html += '<div class="code-grid"><div class="code-main"><table class="files">';
   if (path){
     const parent = path.includes("/") ? path.split("/").slice(0,-1).join("/") : "";
     html += `<tr class="data"><td class="ficon">..</td><td class="fname"><a href="${treeUrl(detail.name, branch, parent)}" data-nav>..</a></td><td class="fsize"></td></tr>`;
@@ -688,7 +719,7 @@ async function renderCode(route){
     html += `<tr class="data"><td class="ficon">${fileIcon(e.name, e.type)}</td><td class="fname"><a href="${url}" data-nav>${esc(e.name)}${e.type==="tree"?"/":""}</a></td><td class="fsize">${e.type==="blob" ? fmtSize(e.size) : ""}</td></tr>`;
   }
   if (!entries.length) html += '<tr><td colspan="3" class="muted" style="text-align:center;padding:26px">空目录</td></tr>';
-  html += "</table>";
+  html += '</table></div><div class="code-side" id="readme-slot"></div></div>';
   app.innerHTML = html;
   bindNav(app);
   wireRepoHeader(detail, route);
@@ -705,7 +736,7 @@ async function renderReadme(detail, branch){
         const el = document.createElement("div");
         el.className = "card readme";
         el.innerHTML = renderMarkdown(b.content);
-        app.appendChild(el);
+        (document.getElementById("readme-slot") || app).appendChild(el);
         return;
       }
     } catch(e){ /* try next */ }
@@ -890,7 +921,7 @@ async function renderSettings(route){
   catch(e){ window.__retry = ()=>render(); app.innerHTML = errorBanner(e, true); return; }
   let html = repoHeader(detail, "settings");
   const dis = state.authed ? "" : "disabled";
-  html += `<div class="card set-card">
+  html += `<div class="set-grid"><div class="card set-card">
     <h3>仓库设置</h3><div class="sub">描述与可见性。保存后立即生效（需登录）。</div>
     <div class="field"><label>描述</label><input class="inp" id="set-desc" value="${esc(detail.description||"")}" ${dis} placeholder="这个仓库是做什么的？"></div>
     <div class="field"><label>可见性</label>
@@ -905,7 +936,7 @@ async function renderSettings(route){
   <div class="card set-card">
     <h3>维护</h3><div class="sub">运行 <span class="mono">git gc</span>（重新打包 + 清理冗余），结果会同步回 ostore 存储。</div>
     <button class="btn" id="set-gc" ${dis}>立即执行 GC</button> <span class="muted small" id="gc-result"></span>
-  </div>
+  </div></div>
   <div class="card set-card danger-zone">
     <h3>重命名仓库</h3><div class="sub">在 ostore 中移动裸仓库与元数据。克隆地址会变化，本地 remote 需用 <span class="mono">git remote set-url</span> 更新。</div>
     <div class="rowline"><input class="inp" id="set-newname" style="max-width:320px" value="${esc(detail.name)}" ${dis}><button class="btn danger" id="set-rename" ${dis}>重命名</button></div>

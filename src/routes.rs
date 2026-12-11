@@ -587,6 +587,19 @@ pub async fn get_repo(
     if !refs["default_branch"].as_str().unwrap_or("").is_empty() {
         meta.default_branch = refs["default_branch"].as_str().unwrap().to_string();
     }
+    // Total stored size (remote authoritative) for the repo header strip.
+    let size_bytes: u64 = st
+        .store
+        .list_files(&st.sync.bare_prefix(&name))
+        .await
+        .unwrap_or_default()
+        .values()
+        .map(|(s, _)| *s)
+        .sum();
+    let mut refs = refs;
+    if let Some(obj) = refs.as_object_mut() {
+        obj.insert("size_bytes".to_string(), json!(size_bytes));
+    }
     Ok(Json(meta_json(&st, &meta, refs)))
 }
 
