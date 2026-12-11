@@ -109,6 +109,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/repos/{name}/commits", get(routes::commits))
         .route("/api/repos/{name}/commits/{sha}", get(routes::commit_detail))
         .route("/api/repos/{name}/branches", get(routes::branches))
+        .route("/api/repos/{name}/health", get(routes::repo_health))
         .route("/api/repos/{name}/gc", post(routes::gc_repo))
         .route(
             "/api/repos/{name}/upload",

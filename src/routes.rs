@@ -1,10 +1,13 @@
 //! HTTP API + Git Smart HTTP dispatch + SPA fallback.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Instant;
 
 use axum::Json;
-use axum::body::Body;
+use axum::body::{Body, Bytes};
 use axum::extract::{Multipart, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
@@ -1267,11 +1270,14 @@ pub async fn fallback(
             return e.into_response();
         }
     };
+    let req_started = Instant::now();
+    let t_sync_in = Instant::now();
     let _guard = lock_repo(&st.locks, &name).await;
     if let Err(e) = st.sync.sync_in(&name).await {
         tracing::error!(error = %e.message, repo = %name, "sync_in failed");
         return text_response(StatusCode::INTERNAL_SERVER_ERROR, "storage sync failed\n");
     }
+    let ms_sync_in = t_sync_in.elapsed().as_millis() as u64;
     let bare = st.sync.bare_dir(&name);
     let git_protocol = headers
         .get("git-protocol")
@@ -1281,12 +1287,18 @@ pub async fn fallback(
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .map(|s| s.to_string());
+    let client = metrics::client_from_ua(
+        headers
+            .get(header::USER_AGENT)
+            .and_then(|v| v.to_str().ok()),
+    );
     // Pushes (receive-pack) keep the buffered path: the response is small,
     // and sync-back-to-ostore must finish before we answer (durability).
     // Everything else streams: CGI headers go out immediately and the body
     // flows straight through, so large clones never wait for whole-pack
     // generation behind a proxy/tunnel timeout.
     if is_receive {
+        st.metrics.git_receives.fetch_add(1, Ordering::Relaxed);
         // Apply the receive policy to repos that predate it.
         if let Err(e) = gitx::ensure_receive_config(
             &st.cfg.git_bin,
@@ -1298,6 +1310,15 @@ pub async fn fallback(
         {
             tracing::warn!(error = %e.message, repo = %name, "receive config not applied");
         }
+        let content_length = headers
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
+        // The request head is the only place where a client declares its
+        // shallow boundaries: capture it before receive-pack consumes it.
+        let (head, probed_body, counter) = probe_body(body, 64 * 1024).await;
+        let shallow_lines = metrics::count_shallow_lines(&head);
+        let t_backend = Instant::now();
         let cgi = match gitx::http_backend(
             &st.cfg.git_bin,
             &st.cfg.cache_root,
@@ -1306,9 +1327,9 @@ pub async fn fallback(
             method.as_str(),
             &query_raw,
             content_type.as_deref(),
-            git_protocol,
+            git_protocol.clone(),
             if authed { Some("ogit") } else { None },
-            body,
+            probed_body,
         )
         .await
         {
@@ -1318,18 +1339,27 @@ pub async fn fallback(
                 return text_response(StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n");
             }
         };
+        let ms_backend = t_backend.elapsed().as_millis() as u64;
+        let bytes_in = counter.load(Ordering::Relaxed);
+        let report = read_push_report(&cgi.file, cgi.offset).await;
+        let (unpack_ok, refs) = metrics::parse_push_report(&report);
 
         // Push durability + maintenance. Full gc (which repacks every
         // object into a new pack that would then re-upload whole) is only
         // worthwhile for small repos; large repos get the cheap
         // prune-packed, and the pushed pack syncs incrementally.
+        let mut ms_gc = 0u64;
+        let mut ms_sync_out = 0u64;
+        let mut gc_skipped = false;
         if method == Method::POST {
             let size = st.sync.local_size(&bare).await;
+            let t_gc = Instant::now();
             if size <= st.cfg.auto_gc_max_bytes {
                 if let Err(e) = gitx::gc_bare(&st.cfg.git_bin, &bare).await {
                     tracing::warn!(error = %e.message, repo = %name, "post-push gc failed (continuing)");
                 }
             } else {
+                gc_skipped = true;
                 tracing::info!(
                     repo = %name,
                     bytes = size,
@@ -1338,6 +1368,8 @@ pub async fn fallback(
                 );
                 gitx::prune_packed(&st.cfg.git_bin, &bare).await;
             }
+            ms_gc = t_gc.elapsed().as_millis() as u64;
+            let t_out = Instant::now();
             if let Err(e) = st.sync.sync_out(&name).await {
                 tracing::error!(error = %e.message, repo = %name, "post-push sync_out failed");
                 return text_response(
@@ -1345,6 +1377,7 @@ pub async fn fallback(
                     "push received locally but failed to persist to storage; retry the push\n",
                 );
             }
+            ms_sync_out = t_out.elapsed().as_millis() as u64;
             if let Some(mut m) = meta.clone() {
                 m.touch();
                 if let Err(e) = st.store.put_meta(&st.cfg.ostore_prefix, &m).await {
@@ -1352,6 +1385,49 @@ pub async fn fallback(
                 }
             }
         }
+        let rejected = refs.iter().filter(|r| !r.ok).count() as u64;
+        let updated = refs.len() as u64 - rejected;
+        let repo_bytes = st.sync.local_size(&bare).await;
+        let ev = metrics::PushEvent {
+            ts: chrono::Utc::now().to_rfc3339(),
+            repo: name.clone(),
+            client,
+            protocol: git_protocol.unwrap_or_else(|| "v0".to_string()),
+            content_length,
+            bytes_in,
+            shallow_lines,
+            unpack_ok,
+            refs,
+            updated,
+            rejected,
+            status: cgi.status,
+            ms_total: req_started.elapsed().as_millis() as u64,
+            ms_sync_in,
+            ms_backend,
+            ms_gc,
+            ms_sync_out,
+            gc_skipped,
+            repo_bytes,
+        };
+        if shallow_lines > 0 {
+            tracing::warn!(
+                repo = %name,
+                shallow_lines,
+                accept = st.cfg.accept_shallow_push,
+                "push from a SHALLOW client: the mirror's history is cut at these boundaries"
+            );
+        }
+        tracing::info!(
+            repo = %name,
+            bytes_in,
+            updated,
+            rejected,
+            shallow_lines,
+            ms = ev.ms_total,
+            "push"
+        );
+        st.metrics.bytes_in.fetch_add(bytes_in, Ordering::Relaxed);
+        st.metrics.record_push(ev);
 
         let status = StatusCode::from_u16(cgi.status).unwrap_or(StatusCode::OK);
         let mut builder = Response::builder().status(status);
@@ -1385,6 +1461,28 @@ pub async fn fallback(
     }
 
     // Read-only (upload-pack / dumb HTTP): stream the CGI output through.
+    st.metrics.git_uploads.fetch_add(1, Ordering::Relaxed);
+    // OGIT_DEBUG_BODIES=1 records the first 128 bytes of a read request so a
+    // failing transport can be diagnosed without guessing (a garbled
+    // "bad line length character" in upload-pack is otherwise unattributable).
+    let mut body = body;
+    if std::env::var("OGIT_DEBUG_BODIES").as_deref() == Ok("1") && method == Method::POST {
+        let (head, probed, _counter) = probe_body(body, 4096).await;
+        body = probed;
+        let show = &head[..head.len().min(128)];
+        tracing::warn!(
+            repo = %name,
+            path = %rest,
+            content_length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()).unwrap_or("-"),
+            content_encoding = headers.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("-"),
+            transfer_encoding = headers.get(header::TRANSFER_ENCODING).and_then(|v| v.to_str().ok()).unwrap_or("-"),
+            expect = headers.get("expect").and_then(|v| v.to_str().ok()).unwrap_or("-"),
+            head_hex = %hex::encode(show),
+            head_ascii = %String::from_utf8_lossy(show),
+            "read request body head"
+        );
+    }
+    let t_backend = Instant::now();
     match gitx::http_backend_stream(
         &st.cfg.git_bin,
         &st.cfg.cache_root,
@@ -1393,13 +1491,28 @@ pub async fn fallback(
         method.as_str(),
         &query_raw,
         content_type.as_deref(),
-        git_protocol,
+        git_protocol.clone(),
         if authed { Some("ogit") } else { None },
         body,
     )
     .await
     {
         Ok((status_code, hdrs, stream_body)) => {
+            st.metrics.record_fetch(metrics::FetchEvent {
+                ts: chrono::Utc::now().to_rfc3339(),
+                repo: name.clone(),
+                client,
+                protocol: git_protocol.unwrap_or_else(|| "v0".to_string()),
+                service: if rest.contains("upload-pack") {
+                    "git-upload-pack".to_string()
+                } else {
+                    "http".to_string()
+                },
+                status: status_code,
+                ms_total: req_started.elapsed().as_millis() as u64,
+                ms_sync_in,
+                ms_backend: t_backend.elapsed().as_millis() as u64,
+            });
             let status = StatusCode::from_u16(status_code).unwrap_or(StatusCode::OK);
             let mut builder = Response::builder().status(status);
             for (k, v) in &hdrs {
@@ -1472,6 +1585,61 @@ fn decode_request_body(headers: &HeaderMap, body: Body) -> Result<Body, ApiError
     }
 }
 
+/// Split the first `limit` bytes off a request body so the push head can be
+/// inspected, then replay them as a stream. Bytes are counted as they flow,
+/// so `counter` is the true number of body bytes the server accepted.
+async fn probe_body(body: Body, limit: usize) -> (Vec<u8>, Body, Arc<AtomicU64>) {
+    let counter = Arc::new(AtomicU64::new(0));
+    let mut stream = body.into_data_stream();
+    let mut head: Vec<u8> = Vec::new();
+    while head.len() < limit {
+        match stream.next().await {
+            Some(Ok(chunk)) => head.extend_from_slice(&chunk),
+            Some(Err(_)) => break,
+            None => break,
+        }
+    }
+    let head_bytes = Bytes::from(head.clone());
+    let c = counter.clone();
+    let replay = futures::stream::once(async move { Ok::<Bytes, std::io::Error>(head_bytes) });
+    let rest = stream.map(|r| r.map_err(|e| std::io::Error::other(e.to_string())));
+    let counted = replay.chain(rest).map(move |r| {
+        if let Ok(ref b) = r {
+            c.fetch_add(b.len() as u64, Ordering::Relaxed);
+        }
+        r
+    });
+    (head, Body::from_stream(counted), counter)
+}
+
+/// Read the (small) receive-pack report that follows the CGI headers.
+async fn read_push_report(path: &std::path::Path, offset: u64) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(_) => return String::new(),
+    };
+    if f.seek(SeekFrom::Start(offset)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    // Reports are a few hundred bytes; 256 KiB is a generous ceiling.
+    let mut chunk = vec![0u8; 64 * 1024];
+    loop {
+        match f.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() > 256 * 1024 {
+                    break;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&buf).to_string()
+}
+
 // ------------------------------------------------------------- metrics API
 
 pub async fn metrics_prometheus(State(st): State<AppState>) -> Response {
@@ -1514,6 +1682,96 @@ pub async fn metrics_pushes(
     .into_response()
 }
 
+/// `GET /api/repos/{name}/health` — the read-only view we were missing while
+/// debugging: is the mirror shallow (cut history), how many refs/objects, how
+/// big, how many LFS objects, and what did the last push actually do.
+pub async fn repo_health(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let mut meta = match load_meta(&st, &name).await? {
+        Some(m) => m,
+        None => return Err(ApiError::not_found(&format!("repository {name}"))),
+    };
+    let prefix = st.sync.bare_prefix(&name);
+    let files = st.store.list_files(&prefix).await?;
+    let strip = format!("{prefix}/");
+    let mut bytes: u64 = 0;
+    let mut loose: u64 = 0;
+    let mut packs: u64 = 0;
+    let mut refs: BTreeMap<String, String> = BTreeMap::new();
+    let mut remote_shallow = false;
+    for (path, (size, _sha)) in &files {
+        bytes += *size;
+        let rel = path.strip_prefix(&strip).unwrap_or(path);
+        if rel.starts_with("objects/pack/") && rel.ends_with(".pack") {
+            packs += 1;
+        } else if rel.starts_with("objects/") && rel.len() >= "objects/ab/".len() {
+            loose += 1;
+        }
+        if rel == "shallow" {
+            remote_shallow = true;
+        }
+        if let Some(r) = rel.strip_prefix("refs/heads/") {
+            refs.insert(r.to_string(), "refs/heads".to_string());
+        } else if let Some(r) = rel.strip_prefix("refs/tags/") {
+            refs.insert(r.to_string(), "refs/tags".to_string());
+        }
+    }
+    // Packed refs live in one file; count them without downloading it.
+    let packed_ref_count = if files.contains_key(&format!("{strip}packed-refs")) {
+        let _guard = lock_repo(&st.locks, &name).await;
+        if st.sync.sync_in(&name).await.is_ok() {
+            match tokio::fs::read_to_string(st.sync.bare_dir(&name).join("packed-refs")).await {
+                Ok(text) => text
+                    .lines()
+                    .filter(|l| !l.starts_with('#') && !l.starts_with('^') && !l.trim().is_empty())
+                    .count() as u64,
+                Err(_) => 0,
+            }
+        } else {
+            0
+        }
+    } else {
+        0
+    };
+    let (lfs_objects, lfs_bytes) = lfs::stats(&st, &name).await.unwrap_or((0, 0));
+    let last_push = st
+        .metrics
+        .recent_pushes(512)
+        .into_iter()
+        .filter(|e| e.repo == name)
+        .next_back();
+    meta.touch();
+    let _ = st.store.put_meta(&st.cfg.ostore_prefix, &meta).await;
+    Ok(Json(json!({
+        "repo": name,
+        "visibility": meta.visibility,
+        "default_branch": meta.default_branch,
+        "updated_at": meta.updated_at,
+        "bytes": bytes,
+        "objects_loose": loose,
+        "packs": packs,
+        "refs_stored": refs.len() as u64 + packed_ref_count,
+        "shallow": remote_shallow,
+        "shallow_note": if remote_shallow {
+            "history is cut (a client pushed from a shallow clone); the missing commits do not exist on the server"
+        } else {
+            "full history"
+        },
+        "accept_shallow_push": st.cfg.accept_shallow_push,
+        "lfs": { "objects": lfs_objects, "bytes": lfs_bytes },
+        "last_push": last_push,
+    })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
     #[test]
     fn request_encoding_detection() {
         let mut h = HeaderMap::new();
@@ -1525,9 +1783,6 @@ pub async fn metrics_pushes(
         h.insert(header::CONTENT_ENCODING, HeaderValue::from_static("br"));
         assert_eq!(request_encoding(&h), Err("br".to_string()));
     }
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn private_host_detection() {
