@@ -312,7 +312,7 @@ check "resolve rev main -> branch" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/d
 check "files list includes src/lib.rs" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/files?ref=main' | jq -e '.files | index(\"src/lib.rs\") != null' >/dev/null"
 check "archive zip streams non-empty bytes" bash -c "test \$(curl -sf '$OGIT_URL/ogit/api/repos/demo/archive?ref=main&format=zip' | wc -c) -gt 100"
 check "search finds compute_magic" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/search?ref=main&q=compute_magic' | jq -e '.total>=2' >/dev/null"
-check "search uses inverted index (BM25)" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/search?ref=main&q=compute_magic' | jq -e '.engine==\"inverted-index-bm25\" and (.indexed_files>=2) and (.results[0].score>0)' >/dev/null"
+check "search uses pidx C inverted index (BM25)" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/search?ref=main&q=compute_magic' | jq -e '.engine==\"pidx-bm25\" and (.indexed_files>=2) and (.results[0].score>0)' >/dev/null"
 check "search regex falls back to git grep" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/search?ref=main&q=compute_magic&regex=1' | jq -e '.engine==null or .engine==\"git-grep\"' >/dev/null"
 check "stats returns languages and activity" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/stats?ref=main' | jq -e '.commit_count>=5 and (.languages|length)>=1' >/dev/null"
 
@@ -324,6 +324,8 @@ check "references of compute_magic >= 2" bash -c "curl -sf '$OGIT_URL/ogit/api/r
 check "deps of src/lib.rs resolves src/helper.rs" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/deps?ref=main&path=src/lib.rs' | jq -e '.imports | map(.target) | index(\"src/helper.rs\") != null' >/dev/null"
 check "deps of src/helper.rs imported_by src/lib.rs" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/deps?ref=main&path=src/helper.rs' | jq -e '.imported_by | map(.path) | index(\"src/lib.rs\") != null' >/dev/null"
 check "graph has edge src/lib.rs -> src/helper.rs" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/graph?ref=main' | jq -e '.edges | any(.from==\"src/lib.rs\" and .to==\"src/helper.rs\")' >/dev/null"
+check "graph served by pgraph CSR" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/graph?ref=main' | jq -e '.engine==\"pgraph-csr\"' >/dev/null"
+check "deps served by pgraph CSR" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/deps?ref=main&path=src/helper.rs' | jq -e '.engine==\"pgraph-csr\"' >/dev/null"
 check "related of src/lib.rs includes src/helper.rs" bash -c "curl -sf '$OGIT_URL/ogit/api/repos/demo/related?ref=main&path=src/lib.rs' | jq -e '.related | map(.path) | index(\"src/helper.rs\") != null' >/dev/null"
 
 echo "== gc + rename + delete"

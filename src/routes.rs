@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::gitx;
 use crate::intel;
-use crate::inverted_index;
+use crate::pidx;
 use crate::lfs;
 use crate::metrics;
 use crate::store::RepoMeta;
@@ -2021,17 +2021,20 @@ pub async fn search_code(
     // regex / case-sensitive queries keep the exact git-grep path. Any
     // index failure falls back to git grep rather than failing search.
     if !regex && !case_sensitive && !q.q.trim().is_empty() {
-        if let Ok(idx) = inverted_index::get_or_build_index(
+        // pidx (vendored C inverted index, BM25 + block-max pruning);
+        // any failure falls back to the exact git-grep path below.
+        if let Ok(v) = pidx::search_json(
             &st.cfg.git_bin,
             &st.cfg.cache_root,
             &name,
             &bare,
             rev,
+            q.q.trim(),
+            q.path.as_deref().map(str::trim).filter(|s| !s.is_empty()),
         )
         .await
         {
-            let pf = q.path.as_deref().map(str::trim).filter(|s| !s.is_empty());
-            return Ok(Json(idx.search_json(q.q.trim(), pf)));
+            return Ok(Json(v));
         }
     }
     Ok(Json(
@@ -2139,6 +2142,92 @@ pub async fn references(
     ))
 }
 
+
+/// Build (or reuse) the pgraph CSR snapshot for this commit and load
+/// adjacency in the canonical docid space. Edges come from the intel
+/// indexer's resolved imports; topology queries are then served by
+/// the C graph reader (see pidx docs/graph.md for the split).
+async fn load_graph_adjacency(
+    st: &AppState,
+    name: &str,
+    bare: &std::path::Path,
+    idx: &intel::RepoIndex,
+) -> ApiResult<(Vec<pidx::DocFile>, Vec<Vec<u32>>, Vec<Vec<u32>>)> {
+    let docs = pidx::doc_list(&st.cfg.git_bin, bare, &idx.commit).await?;
+    let edges: Vec<(String, String)> = idx
+        .files
+        .iter()
+        .flat_map(|f| {
+            f.imports
+                .iter()
+                .filter_map(|e| e.target.as_ref().map(|t| (f.path.clone(), t.clone())))
+        })
+        .collect();
+    let gpath = pidx::ensure_graph(&st.cfg.cache_root, name, &idx.commit, &docs, &edges).await?;
+    let (out_adj, in_adj) = pidx::load_adjacency(&gpath)?;
+    Ok((docs, out_adj, in_adj))
+}
+
+fn graph_json_pgr(
+    idx: &intel::RepoIndex,
+    docs: &[pidx::DocFile],
+    out_adj: &[Vec<u32>],
+    prefix: &str,
+) -> Value {
+    let prefix = prefix.trim().trim_matches('/');
+    let in_scope = |p: &str| {
+        prefix.is_empty() || p == prefix || p.starts_with(&format!("{prefix}/"))
+    };
+    let known: std::collections::HashSet<&str> =
+        idx.files.iter().map(|f| f.path.as_str()).collect();
+    let mut degree: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut edges_raw: Vec<(&str, &str)> = Vec::new();
+    for (src_id, dsts) in out_adj.iter().enumerate() {
+        let Some(src) = docs.get(src_id).map(|d| d.path.as_str()) else { continue };
+        if !in_scope(src) || !known.contains(src) {
+            continue;
+        }
+        for &dst_id in dsts {
+            let Some(dst) = docs.get(dst_id as usize).map(|d| d.path.as_str()) else { continue };
+            if dst != src && in_scope(dst) && known.contains(dst) {
+                edges_raw.push((src, dst));
+                *degree.entry(src).or_insert(0) += 1;
+                *degree.entry(dst).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut candidates: Vec<&intel::FileEntry> = idx
+        .files
+        .iter()
+        .filter(|f| in_scope(&f.path))
+        .collect();
+    candidates.sort_by(|a, b| {
+        let da = degree.get(a.path.as_str()).copied().unwrap_or(0);
+        let db = degree.get(b.path.as_str()).copied().unwrap_or(0);
+        db.cmp(&da)
+            .then_with(|| b.symbol_count.cmp(&a.symbol_count))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    const MAX_NODES: usize = 400;
+    let truncated = candidates.len() > MAX_NODES;
+    let kept: std::collections::HashSet<&str> = candidates
+        .iter()
+        .take(MAX_NODES)
+        .map(|f| f.path.as_str())
+        .collect();
+    let nodes: Vec<Value> = candidates
+        .iter()
+        .take(MAX_NODES)
+        .map(|f| json!({"id": f.path, "lang": f.lang, "lines": f.lines, "symbols": f.symbol_count}))
+        .collect();
+    let edges: Vec<Value> = edges_raw
+        .into_iter()
+        .filter(|(a, b)| kept.contains(a) && kept.contains(b))
+        .map(|(a, b)| json!({"from": a, "to": b}))
+        .collect();
+    json!({"commit": idx.commit, "nodes": nodes, "edges": edges, "truncated": truncated})
+}
+
 pub async fn deps(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -2152,6 +2241,52 @@ pub async fn deps(
     let bare = st.sync.bare_dir(&name);
     let rev = q.r#ref.as_deref().unwrap_or("HEAD");
     let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    // Topology (imported_by) from pgraph when available; raw import
+    // annotations (raw/line) still come from the intel index.
+    if let Ok((docs, _out_adj, in_adj)) =
+        load_graph_adjacency(&st, &name, &bare, &idx).await
+    {
+        let path = gitx::normalize_rel_path(q.path.as_deref().unwrap_or(""))?;
+        if let Some(docid) = docs.iter().position(|d| d.path == path) {
+            let imports: Vec<Value> = idx
+                .files
+                .iter()
+                .find(|f| f.path == path)
+                .map(|f| {
+                    f.imports
+                        .iter()
+                        .map(|e| json!({"raw": e.raw, "line": e.line, "target": e.target}))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let line_of = |p: &str| -> usize {
+                idx.files
+                    .iter()
+                    .find(|f| f.path == p)
+                    .and_then(|f| {
+                        f.imports
+                            .iter()
+                            .find(|e| e.target.as_deref() == Some(path.as_str()))
+                            .map(|e| e.line)
+                    })
+                    .unwrap_or(0)
+            };
+            let mut imported_by: Vec<Value> = in_adj[docid]
+                .iter()
+                .filter_map(|&src_id| docs.get(src_id as usize))
+                .filter(|d| d.path != path)
+                .map(|d| json!({"path": d.path, "line": line_of(&d.path)}))
+                .collect();
+            imported_by.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
+            return Ok(Json(json!({
+                "commit": idx.commit,
+                "path": path,
+                "imports": imports,
+                "imported_by": imported_by,
+                "engine": "pgraph-csr",
+            })));
+        }
+    }
     Ok(Json(intel::deps_json(&idx, q.path.as_deref().unwrap_or(""))?))
 }
 
@@ -2168,6 +2303,11 @@ pub async fn graph(
     let bare = st.sync.bare_dir(&name);
     let rev = q.r#ref.as_deref().unwrap_or("HEAD");
     let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    if let Ok((docs, out_adj, _in_adj)) = load_graph_adjacency(&st, &name, &bare, &idx).await {
+        let mut v = graph_json_pgr(&idx, &docs, &out_adj, q.prefix.as_deref().unwrap_or(""));
+        v["engine"] = json!("pgraph-csr");
+        return Ok(Json(v));
+    }
     Ok(Json(intel::graph_json(&idx, q.prefix.as_deref().unwrap_or(""))))
 }
 

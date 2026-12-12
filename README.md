@@ -203,7 +203,7 @@ JSON, errors shaped `{"error", "code"}` like ostore. Full list at
 | GET | `/api/repos/{name}/commits?ref=&limit=&skip=` | Commit list |
 | GET | `/api/repos/{name}/commits/{sha}` | Commit detail + stat + patch |
 | GET | `/api/repos/{name}/branches` | Branches/tags/default |
-| GET | `/api/repos/{name}/search?q=&ref=&path=&regex=&case=` | Code search. Token queries use the persistent inverted index (BM25, `engine: inverted-index-bm25`); regex/case-sensitive queries use exact `git grep`. See `docs/intel-and-search-evaluation.md`. |
+| GET | `/api/repos/{name}/search?q=&ref=&path=&regex=&case=` | Code search. Token queries use the persistent inverted index (BM25, `engine: pidx-bm25` (vendored pure-C pidx engine, see `vendor/pidx/`)); regex/case-sensitive queries use exact `git grep`. See `docs/intel-and-search-evaluation.md`. |
 | GET | `/api/repos/{name}/symbols|outline|definition|references|deps|graph|related|stats` | Code intelligence over the per-commit index (see `docs/api-gitops-intel.md`) |
 | POST | `/api/repos/{name}/upload` | Multipart: `files[]`, `path?`, `branch?`, `message?`, `author_*?`, `remove?` → one commit |
 | POST | `/api/repos/{name}/gc` | `git gc` + sync back |

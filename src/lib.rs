@@ -12,7 +12,7 @@ pub mod config;
 pub mod error;
 pub mod gitx;
 pub mod intel;
-pub mod inverted_index;
+pub mod pidx;
 pub mod lfs;
 pub mod metrics;
 pub mod routes;

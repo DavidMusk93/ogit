@@ -1,8 +1,12 @@
 # Code intelligence & search: evaluation and the inverted-index upgrade
 
 Status: evaluated against the working tree at the time of writing;
-the inverted index described here is implemented in
-`src/inverted_index.rs` and wired into `GET /api/repos/{name}/search`.
+the inverted index described here was first implemented in Rust
+(`src/inverted_index.rs`) and then replaced by the production C
+engine in [pidx](https://github.com/DavidMusk93/pidx) (vendored under
+`vendor/pidx/`, FFI in `src/pidx.rs`), wired into
+`GET /api/repos/{name}/search`. Search responses now report
+`engine: pidx-bm25`.
 
 ## What exists today
 
@@ -57,7 +61,7 @@ the inverted index described here is implemented in
    logic?" — that needs embeddings or a call graph. Both are larger
    projects than the index and should not block it.
 
-## What was built: `src/inverted_index.rs`
+## What was built: the inverted index (Rust prototype → pidx C engine)
 
 ```text
 +--------------------------------------------------------------+
@@ -100,7 +104,7 @@ Design decisions and boundaries:
 | AND semantics, BM25 ranking | Multi-term queries narrow instead of diluting; rare terms outweigh common ones via IDF |
 | Regex and case-sensitive queries keep the `git grep` path | The index is case-folded and token-based; pretending otherwise would silently change semantics. Any index-build failure also falls back to `git grep` |
 | Bounded like the intel indexer (512 KiB/file, 20k files, 96 MiB) | Worst-case build cost stays predictable; truncation is reported, not hidden |
-| No new dependencies | Hand-rolled postings + BM25 over `serde_json` is ~600 lines with tests; a search crate (tantivy class) becomes attractive only if we need phrase queries, facets, or fuzzy matching — none of which the current API promises |
+| Own C engine (pidx), not a crate | The Rust prototype validated the semantics; production scoring lives in the pure-C11 pidx library (segmented postings, block-max pruning, mmap reader), tested under gcc -O3, Fil-C, and Zig LLVM. See pidx docs/format.md + docs/benchmark.md; a tantivy-class engine becomes attractive only for phrase/fuzzy facets the API does not promise |
 
 Response shape is backward compatible (`total`, `results[].path/matches[]`)
 plus provenance: `engine: "inverted-index-bm25"`, `terms`, `commit`,
@@ -110,8 +114,11 @@ plus provenance: `engine: "inverted-index-bm25"`, `terms`, `commit`,
 
 - Unit tests in `src/inverted_index.rs`: tokenizer views, AND semantics,
   BM25 properties, path filter, JSON shape, disk roundtrip.
-- E2E (`tests/e2e.sh`): search returns `engine=inverted-index-bm25` with
+- E2E (`tests/e2e.sh`): search returns `engine=pidx-bm25` with
   positive scores; regex search still returns exact `git grep` results.
+- Graph topology (`/graph`, `/deps` imported_by) is served from the
+  pgraph CSR/CSC sidecar (`engine: pgraph-csr`) sharing pidx docids;
+  see pidx `docs/graph.md` for the separate-library decision.
 
 ## Recommended next steps (not in this change)
 
