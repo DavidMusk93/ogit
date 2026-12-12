@@ -20,6 +20,8 @@ use tokio::io::AsyncWriteExt;
 use crate::AppState;
 use crate::error::{ApiError, ApiResult};
 use crate::gitx;
+use crate::intel;
+use crate::inverted_index;
 use crate::lfs;
 use crate::metrics;
 use crate::store::RepoMeta;
@@ -607,6 +609,7 @@ pub async fn get_repo(
 pub struct PatchReq {
     pub description: Option<String>,
     pub visibility: Option<String>,
+    pub default_branch: Option<String>,
 }
 
 pub async fn patch_repo(
@@ -627,6 +630,16 @@ pub async fn patch_repo(
     }
     if let Some(v) = &req.visibility {
         meta.visibility = check_visibility(v)?;
+    }
+    if let Some(ref db) = req.default_branch {
+        let db = db.trim();
+        if !db.is_empty() {
+            st.sync.sync_in(&name).await?;
+            let bare = st.sync.bare_dir(&name);
+            gitx::set_default_branch(&st.cfg.git_bin, &bare, db).await?;
+            st.sync.sync_out(&name).await?;
+            meta.default_branch = db.to_string();
+        }
     }
     meta.touch();
     st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
@@ -809,6 +822,9 @@ pub async fn raw(
 #[derive(Deserialize, Default)]
 pub struct CommitsQuery {
     pub r#ref: Option<String>,
+    pub path: Option<String>,
+    pub q: Option<String>,
+    pub author: Option<String>,
     pub limit: Option<usize>,
     pub skip: Option<usize>,
 }
@@ -829,6 +845,9 @@ pub async fn commits(
         &st.cfg.git_bin,
         &bare,
         rev,
+        q.path.as_deref(),
+        q.q.as_deref(),
+        q.author.as_deref(),
         q.limit.unwrap_or(50),
         q.skip.unwrap_or(0),
     )
@@ -1821,4 +1840,673 @@ mod tests {
             Some("project".to_string())
         );
     }
+}
+
+
+// -------------------------------------------------- v0.2 read & intel routes
+
+#[derive(Deserialize)]
+pub struct RefPathQuery {
+    pub r#ref: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct RefOnlyQuery {
+    pub r#ref: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct CompareQuery {
+    pub base: String,
+    pub head: String,
+}
+
+#[derive(Deserialize)]
+pub struct ResolveQuery {
+    pub rev: String,
+}
+
+#[derive(Deserialize)]
+pub struct ArchiveQuery {
+    pub r#ref: Option<String>,
+    pub format: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SearchQuery {
+    pub r#ref: Option<String>,
+    pub q: String,
+    pub regex: Option<String>,
+    pub case: Option<String>,
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct SymbolsQuery {
+    pub r#ref: Option<String>,
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct DefinitionQuery {
+    pub r#ref: Option<String>,
+    pub name: String,
+    pub path: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ReferencesQuery {
+    pub r#ref: Option<String>,
+    pub name: String,
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+pub struct GraphQuery {
+    pub r#ref: Option<String>,
+    pub prefix: Option<String>,
+}
+
+fn truthy_flag(v: Option<&str>) -> bool {
+    matches!(v, Some("1" | "true" | "yes" | "on"))
+}
+
+pub async fn blame(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let path = q.path.as_deref().unwrap_or("");
+    Ok(Json(gitx::blame_json(&st.cfg.git_bin, &bare, rev, path).await?))
+}
+
+pub async fn compare(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<CompareQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    Ok(Json(gitx::compare_json(&st.cfg.git_bin, &bare, &q.base, &q.head).await?))
+}
+
+pub async fn resolve_rev(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<ResolveQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    Ok(Json(gitx::resolve_rev_json(&st.cfg.git_bin, &bare, &q.rev).await?))
+}
+
+pub async fn files_list(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefOnlyQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    Ok(Json(gitx::files_json(&st.cfg.git_bin, &bare, rev).await?))
+}
+
+pub async fn archive(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<ArchiveQuery>,
+) -> ApiResult<Response> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let fmt = q.format.as_deref().unwrap_or("zip");
+    let (filename, ctype, body) =
+        gitx::archive_stream(&st.cfg.git_bin, &bare, &name, rev, fmt).await?;
+    let disp = format!("attachment; filename=\"{filename}\"");
+    Ok((
+        [
+            (header::CONTENT_TYPE, HeaderValue::from_static(ctype)),
+            (
+                header::CONTENT_DISPOSITION,
+                HeaderValue::from_str(&disp).unwrap_or_else(|_| HeaderValue::from_static("attachment")),
+            ),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        body,
+    )
+        .into_response())
+}
+
+pub async fn search_code(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<SearchQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let regex = truthy_flag(q.regex.as_deref());
+    let case_sensitive = truthy_flag(q.case.as_deref());
+    // Token queries use the persistent inverted index (BM25-ranked);
+    // regex / case-sensitive queries keep the exact git-grep path. Any
+    // index failure falls back to git grep rather than failing search.
+    if !regex && !case_sensitive && !q.q.trim().is_empty() {
+        if let Ok(idx) = inverted_index::get_or_build_index(
+            &st.cfg.git_bin,
+            &st.cfg.cache_root,
+            &name,
+            &bare,
+            rev,
+        )
+        .await
+        {
+            let pf = q.path.as_deref().map(str::trim).filter(|s| !s.is_empty());
+            return Ok(Json(idx.search_json(q.q.trim(), pf)));
+        }
+    }
+    Ok(Json(
+        gitx::search_json(
+            &st.cfg.git_bin,
+            &bare,
+            rev,
+            &q.q,
+            regex,
+            case_sensitive,
+            q.path.as_deref(),
+        )
+        .await?,
+    ))
+}
+
+pub async fn stats(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefOnlyQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::stats_json(&st.cfg.git_bin, &bare, &idx).await?))
+}
+
+pub async fn symbols(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<SymbolsQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::symbols_json(
+        &idx,
+        q.q.as_deref().unwrap_or(""),
+        q.kind.as_deref().unwrap_or(""),
+        q.limit.unwrap_or(50),
+    )))
+}
+
+pub async fn outline(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::outline_json(&idx, q.path.as_deref().unwrap_or(""))?))
+}
+
+pub async fn definition(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<DefinitionQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::definition_json(
+        &idx,
+        &q.name,
+        q.path.as_deref().unwrap_or(""),
+    )))
+}
+
+pub async fn references(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<ReferencesQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(
+        intel::references_json(&st.cfg.git_bin, &bare, &idx, &q.name, q.limit.unwrap_or(200)).await?,
+    ))
+}
+
+pub async fn deps(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::deps_json(&idx, q.path.as_deref().unwrap_or(""))?))
+}
+
+pub async fn graph(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<GraphQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let idx = intel::get_or_build_index(&st.cfg.git_bin, &st.cfg.cache_root, &name, &bare, rev).await?;
+    Ok(Json(intel::graph_json(&idx, q.prefix.as_deref().unwrap_or(""))))
+}
+
+pub async fn related(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Query(q): Query<RefPathQuery>,
+) -> ApiResult<Json<Value>> {
+    let name = clean_name(&name)?;
+    readable_meta(&st, &name, &headers).await?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let rev = q.r#ref.as_deref().unwrap_or("HEAD");
+    let sha = gitx::resolve_commit(&st.cfg.git_bin, &bare, rev).await?;
+    Ok(Json(
+        intel::related_json(&st.cfg.git_bin, &bare, &sha, q.path.as_deref().unwrap_or("")).await?,
+    ))
+}
+
+// -------------------------------------------------- v0.2 write routes
+
+#[derive(Deserialize)]
+pub struct CreateBranchReq {
+    pub name: String,
+    pub from: Option<String>,
+}
+
+pub async fn create_branch(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<CreateBranchReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let from = req
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&meta.default_branch);
+    let sha = gitx::create_branch(&st.cfg.git_bin, &bare, req.name.trim(), from).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "name": req.name.trim(), "sha": sha }))))
+}
+
+pub async fn delete_branch(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((name, branch)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    gitx::delete_branch(&st.cfg.git_bin, &bare, &branch, &meta.default_branch).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok(Json(json!({ "deleted": branch })))
+}
+
+#[derive(Deserialize)]
+pub struct CreateTagReq {
+    pub name: String,
+    pub target: Option<String>,
+    pub message: Option<String>,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+}
+
+pub async fn create_tag(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<CreateTagReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let target = req
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&meta.default_branch);
+    let aname = req
+        .author_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&st.cfg.upload_author_name);
+    let aemail = req
+        .author_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&st.cfg.upload_author_email);
+    let sha = gitx::create_tag(
+        &st.cfg.git_bin,
+        &bare,
+        req.name.trim(),
+        target,
+        req.message.as_deref(),
+        aname,
+        aemail,
+    )
+    .await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok((StatusCode::CREATED, Json(json!({ "name": req.name.trim(), "sha": sha }))))
+}
+
+pub async fn delete_tag(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path((name, tag)): Path<(String, String)>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    gitx::delete_tag(&st.cfg.git_bin, &bare, &tag).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok(Json(json!({ "deleted": tag })))
+}
+
+#[derive(Deserialize)]
+pub struct PutContentReq {
+    pub branch: Option<String>,
+    pub path: String,
+    pub content: String,
+    pub message: String,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+    pub base_oid: Option<String>,
+    pub new_branch: Option<String>,
+}
+
+pub async fn put_contents(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<PutContentReq>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let branch = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&meta.default_branch)
+        .to_string();
+    let opts = gitx::PutContentOpts {
+        branch,
+        path: req.path.clone(),
+        content: req.content,
+        message: req.message,
+        author_name: req
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_name)
+            .to_string(),
+        author_email: req
+            .author_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_email)
+            .to_string(),
+        base_oid: req.base_oid,
+        new_branch: req
+            .new_branch
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+    };
+    let (commit, out_branch, oid) =
+        gitx::put_content(&st.cfg.git_bin, &st.cfg.cache_root, &bare, &opts).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok(Json(json!({
+        "commit": commit,
+        "branch": out_branch,
+        "path": gitx::normalize_rel_path(&req.path)?,
+        "oid": oid,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct DeleteContentReq {
+    pub branch: Option<String>,
+    pub path: String,
+    pub message: String,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+}
+
+pub async fn delete_contents(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<DeleteContentReq>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let branch = req
+        .branch
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&meta.default_branch)
+        .to_string();
+    let opts = gitx::DeleteContentOpts {
+        branch: branch.clone(),
+        path: req.path.clone(),
+        message: req.message,
+        author_name: req
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_name)
+            .to_string(),
+        author_email: req
+            .author_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_email)
+            .to_string(),
+    };
+    let commit =
+        gitx::delete_content(&st.cfg.git_bin, &st.cfg.cache_root, &bare, &opts).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok(Json(json!({
+        "commit": commit,
+        "branch": branch,
+        "path": gitx::normalize_rel_path(&req.path)?,
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct MergeReq {
+    pub base: String,
+    pub head: String,
+    pub strategy: Option<String>,
+    pub message: Option<String>,
+    pub author_name: Option<String>,
+    pub author_email: Option<String>,
+    pub delete_head: Option<bool>,
+}
+
+pub async fn merge_branch(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(req): Json<MergeReq>,
+) -> ApiResult<Json<Value>> {
+    require_auth(&st, &headers).await?;
+    let name = clean_name(&name)?;
+    let _guard = lock_repo(&st.locks, &name).await;
+    let mut meta = load_meta(&st, &name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(&format!("repository {name}")))?;
+    st.sync.sync_in(&name).await?;
+    let bare = st.sync.bare_dir(&name);
+    let opts = gitx::MergeOpts {
+        base: req.base.trim().to_string(),
+        head: req.head.trim().to_string(),
+        strategy: req.strategy.unwrap_or_else(|| "merge".to_string()),
+        message: req.message,
+        author_name: req
+            .author_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_name)
+            .to_string(),
+        author_email: req
+            .author_email
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&st.cfg.upload_author_email)
+            .to_string(),
+        delete_head: req.delete_head.unwrap_or(false),
+        default_branch: meta.default_branch.clone(),
+    };
+    let (commit, fast_forward) = gitx::merge_branches(&st.cfg.git_bin, &bare, &opts).await?;
+    st.sync.sync_out(&name).await?;
+    meta.touch();
+    st.store.put_meta(&st.cfg.ostore_prefix, &meta).await?;
+    Ok(Json(json!({
+        "commit": commit,
+        "base": opts.base,
+        "fast_forward": fast_forward,
+    })))
 }

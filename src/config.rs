@@ -8,7 +8,7 @@ pub struct Config {
     pub host: String,
     /// OGIT_PORT (default 8783).
     pub port: u16,
-    /// OGIT_BASE_PATH (default "/git"; "" mounts at root). Normalized:
+    /// OGIT_BASE_PATH (default "/ogit"; "" mounts at root). Normalized:
     /// leading '/', no trailing '/'.
     pub base_path: String,
     /// Ogits own user-facing token: required for all writes and private reads.
@@ -89,7 +89,7 @@ impl Config {
                 .map_err(|_| format!("OGIT_PORT is not a valid port: {p}"))?,
             Err(_) => 8783,
         };
-        let raw_base = env::var("OGIT_BASE_PATH").unwrap_or_else(|_| "/git".to_string());
+        let raw_base = env::var("OGIT_BASE_PATH").unwrap_or_else(|_| "/ogit".to_string());
         let trimmed = raw_base.trim().trim_end_matches('/');
         let base_path = if trimmed.is_empty() || trimmed == "/" {
             String::new()

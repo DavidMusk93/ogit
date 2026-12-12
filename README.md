@@ -56,18 +56,18 @@ OGIT_CACHE=$PWD/cache OGIT_TOTP_SECRET_FILE=$PWD/totp.secret ./target/release/og
 # then enroll OTP: ./target/release/ogit otp show   (prints secret + otpauth URI)
 
 # 3) Create a repo and push to it:
-TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"123456"}' http://127.0.0.1:8783/git/api/auth/login | jq -r .token)
+TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' -d '{"code":"123456"}' http://127.0.0.1:8783/ogit/api/auth/login | jq -r .token)
 curl -X POST -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"name":"hello","visibility":"public","init_readme":true}' \
-  http://127.0.0.1:8783/git/api/repos
+  http://127.0.0.1:8783/ogit/api/repos
 
-git clone http://127.0.0.1:8783/git/hello.git
+git clone http://127.0.0.1:8783/ogit/hello.git
 cd hello && echo hi > hi.txt && git add . && git commit -m hi
-git push "http://ogit:$TOKEN@127.0.0.1:8783/git/hello.git" main
+git push "http://ogit:$TOKEN@127.0.0.1:8783/ogit/hello.git" main
 ```
 
-Web UI: `http://127.0.0.1:8783/git/` — repo list, code/commit browsing,
+Web UI: `http://127.0.0.1:8783/ogit/` — repo list, code/commit browsing,
 web upload (files become a commit), import mirror from a URL, gc, rename,
 visibility and delete.
 
@@ -81,9 +81,9 @@ All configuration is via environment variables (see
 | `OSTORE_TOKEN` | *(required)* | ogit’s server-side credential for ostore. Use a scoped `rw` token for the `git` prefix. |
 | `OGIT_TOKEN` | = `OSTORE_TOKEN` | User-facing token: required for writes and private reads. Keep distinct from ostore tokens. |
 | `OSTORE_URL` | `http://127.0.0.1:8781` | ostore base URL. |
-| `OSTORE_PREFIX` | `git` | Prefix inside the ostore root for repos + meta. |
+| `OSTORE_PREFIX` | `git` | Prefix inside the ostore root for repos + meta. Internal storage prefix — deliberately unchanged when the public mount moved `/git` → `/ogit`, so existing ostore objects need no migration. |
 | `OGIT_HOST` / `OGIT_PORT` | `127.0.0.1` / `8783` | Bind address. |
-| `OGIT_BASE_PATH` | `/git` | Mount point (`""` = server root). Clone URLs become `<host><base>/<name>.git`. |
+| `OGIT_BASE_PATH` | `/ogit` | Mount point (`""` = server root). Clone URLs become `<host><base>/<name>.git`. |
 | `OGIT_CACHE` | `./cache` | Local materialized bare repos, manifests, CGI temp files. **Cache only — ostore is authoritative.** The cache can be deleted and rebuilt by syncing in. |
 | `OGIT_IMPORT_ALLOW_PRIVATE` | off | Allow importing mirrors from LAN/loopback hosts. |
 | `OGIT_AUTO_GC_MAX_BYTES` | 512 MiB | Post-push `git gc` runs only at/below this bare-repo size; larger repos get cheap `prune-packed` so pushed packs sync incrementally instead of being re-packed and re-uploaded whole. |
@@ -118,7 +118,7 @@ authenticator app ──6-digit code──► POST /api/auth/login
 - **Public repos**: anonymous clone/browse. Push always requires auth.
 - **Private repos**: auth required for clone/browse. Anonymous requests get
   `401` + `WWW-Authenticate: Basic`, so
-  `git clone https://ogit:<session>@host/git/repo.git` just works.
+  `git clone https://ogit:<session>@host/ogit/repo.git` just works.
 - **Enrollment** (server operator only): `ogit otp init` generates the
   secret into the 0600 secret file and prints the base32 secret + otpauth
   URI to enroll in Google Authenticator / Apple Passwords / 1Password.
@@ -137,17 +137,17 @@ authenticator app ──6-digit code──► POST /api/auth/login
 ```bash
 # 1. Log in (FE “OTP login”, or API):
 TOKEN=$(curl -s -X POST -H 'Content-Type: application/json' \
-  -d '{"code":"123456"}' https://<host>/git/api/auth/login | jq -r .token)
+  -d '{"code":"123456"}' https://<host>/ogit/api/auth/login | jq -r .token)
 
 # 2a. New repo, then push:
 curl -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"name":"hello","visibility":"private","init_readme":true}' https://<host>/git/api/repos
-git clone https://ogit:$TOKEN@<host>/git/hello.git   # or paste the
+  -d '{"name":"hello","visibility":"private","init_readme":true}' https://<host>/ogit/api/repos
+git clone https://ogit:$TOKEN@<host>/ogit/hello.git   # or paste the
 cd hello                                              # “with token” URL from the FE
 git push origin main
 
 # 2b. Existing local repo:
-git remote add ogit https://ogit:$TOKEN@<host>/git/hello.git
+git remote add ogit https://ogit:$TOKEN@<host>/ogit/hello.git
 git push ogit main
 
 # 2c. No git at hand? Use the FE “Upload files” — files become one commit.
@@ -203,6 +203,8 @@ JSON, errors shaped `{"error", "code"}` like ostore. Full list at
 | GET | `/api/repos/{name}/commits?ref=&limit=&skip=` | Commit list |
 | GET | `/api/repos/{name}/commits/{sha}` | Commit detail + stat + patch |
 | GET | `/api/repos/{name}/branches` | Branches/tags/default |
+| GET | `/api/repos/{name}/search?q=&ref=&path=&regex=&case=` | Code search. Token queries use the persistent inverted index (BM25, `engine: inverted-index-bm25`); regex/case-sensitive queries use exact `git grep`. See `docs/intel-and-search-evaluation.md`. |
+| GET | `/api/repos/{name}/symbols|outline|definition|references|deps|graph|related|stats` | Code intelligence over the per-commit index (see `docs/api-gitops-intel.md`) |
 | POST | `/api/repos/{name}/upload` | Multipart: `files[]`, `path?`, `branch?`, `message?`, `author_*?`, `remove?` → one commit |
 | POST | `/api/repos/{name}/gc` | `git gc` + sync back |
 | POST | `/api/import` | `{url, name?, visibility?, description?}` mirror-clone into ostore |

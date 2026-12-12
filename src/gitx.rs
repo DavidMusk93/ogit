@@ -113,6 +113,15 @@ pub struct ExecOut {
     pub truncated: bool,
 }
 
+pub async fn exec_raw(
+    git_bin: &str,
+    args: &[String],
+    cap: usize,
+    timeout_secs: u64,
+) -> ApiResult<ExecOut> {
+    exec(git_bin, args, cap, timeout_secs).await
+}
+
 async fn exec(
     git_bin: &str,
     args: &[String],
@@ -213,7 +222,7 @@ fn bare_args(bare: &Path, extra: &[&str]) -> Vec<String> {
     v
 }
 
-async fn resolve_commit(git_bin: &str, bare: &Path, rev: &str) -> ApiResult<String> {
+pub async fn resolve_commit(git_bin: &str, bare: &Path, rev: &str) -> ApiResult<String> {
     if !valid_refname(rev) {
         return Err(ApiError::bad_request("INVALID_REF", format!("invalid ref: {rev}")));
     }
@@ -325,6 +334,8 @@ pub async fn blob_json(
             format!("{path} is a {typ}, not a file"),
         ));
     }
+    let oid_out = git_ok(git_bin, &bare_args(bare, &["rev-parse", &spec])).await?;
+    let oid = String::from_utf8_lossy(&oid_out).trim().to_string();
     let size_out = git_ok(git_bin, &bare_args(bare, &["cat-file", "-s", &spec])).await?;
     let size: u64 = String::from_utf8_lossy(&size_out)
         .trim()
@@ -338,6 +349,7 @@ pub async fn blob_json(
         "ref": rev,
         "commit": sha,
         "path": path,
+        "oid": oid,
         "size": size,
         "binary": binary,
         "truncated": out.truncated,
@@ -345,7 +357,7 @@ pub async fn blob_json(
     }))
 }
 
-const LOG_FMT: &str = "--format=%H%x1f%h%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%b%x1e";
+const LOG_FMT: &str = "--format=%H%x1f%h%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%b%x1e";
 
 fn parse_log_records(text: &str) -> Vec<Value> {
     let mut out = Vec::new();
@@ -355,17 +367,19 @@ fn parse_log_records(text: &str) -> Vec<Value> {
             continue;
         }
         let f: Vec<&str> = rec.split('\x1f').collect();
-        if f.len() < 6 {
+        if f.len() < 7 {
             continue;
         }
+        let parents: Vec<&str> = f[2].split_whitespace().collect();
         out.push(json!({
             "sha": f[0].trim(),
             "short": f[1].trim(),
-            "author": f[2],
-            "email": f[3],
-            "date": f[4],
-            "subject": f[5],
-            "body": f.get(6).copied().unwrap_or("").trim_end(),
+            "parents": parents,
+            "author": f[3],
+            "email": f[4],
+            "date": f[5],
+            "subject": f[6],
+            "body": f.get(7).copied().unwrap_or("").trim_end(),
         }));
     }
     out
@@ -375,21 +389,40 @@ pub async fn log_json(
     git_bin: &str,
     bare: &Path,
     rev: &str,
+    path: Option<&str>,
+    q: Option<&str>,
+    author: Option<&str>,
     limit: usize,
     skip: usize,
 ) -> ApiResult<Value> {
     let sha = resolve_commit(git_bin, bare, rev).await?;
     let limit = limit.clamp(1, 200);
-    let args = bare_args(
+    let fetch_n = limit + 1;
+    let mut args = bare_args(
         bare,
         &[
             "log",
             LOG_FMT,
-            &format!("-n{limit}"),
+            &format!("-n{fetch_n}"),
             &format!("--skip={skip}"),
-            &sha,
         ],
     );
+    if let Some(q) = q.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(format!("--grep={q}"));
+        args.push("-i".to_string());
+        args.push("--fixed-strings".to_string());
+    }
+    if let Some(a) = author.map(str::trim).filter(|s| !s.is_empty()) {
+        args.push(format!("--author={a}"));
+    }
+    args.push(sha.clone());
+    if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = normalize_rel_path(p)?;
+        if !clean.is_empty() {
+            args.push("--".to_string());
+            args.push(clean);
+        }
+    }
     let out = exec(git_bin, &args, 16 * 1024 * 1024, 60).await?;
     if !out.success && !out.truncated {
         return Err(ApiError::internal(format!(
@@ -397,13 +430,101 @@ pub async fn log_json(
             out.stderr.trim()
         )));
     }
+    let mut commits = parse_log_records(&String::from_utf8_lossy(&out.stdout));
+    let has_more = commits.len() > limit;
+    commits.truncate(limit);
     Ok(json!({
         "ref": rev,
         "commit": sha,
-        "commits": parse_log_records(&String::from_utf8_lossy(&out.stdout)),
+        "commits": commits,
         "limit": limit,
         "skip": skip,
+        "has_more": has_more,
     }))
+}
+
+async fn diff_files_json(git_bin: &str, bare: &Path, extra_args: &[&str]) -> ApiResult<Vec<Value>> {
+    let mut ns_args = vec!["diff-tree", "--no-commit-id", "-r", "-M", "--name-status", "-z"];
+    let mut num_args = vec!["diff-tree", "--no-commit-id", "-r", "-M", "--numstat", "-z"];
+    if extra_args.first() == Some(&"__DIFF__") {
+        ns_args = vec!["diff", "-M", "--name-status", "-z"];
+        num_args = vec!["diff", "-M", "--numstat", "-z"];
+        ns_args.extend_from_slice(&extra_args[1..]);
+        num_args.extend_from_slice(&extra_args[1..]);
+    } else {
+        ns_args.extend_from_slice(extra_args);
+        num_args.extend_from_slice(extra_args);
+    }
+    let ns_out = exec(git_bin, &bare_args(bare, &ns_args), 4 * 1024 * 1024, 60).await?;
+    let num_out = exec(git_bin, &bare_args(bare, &num_args), 4 * 1024 * 1024, 60).await?;
+
+    // Parse --name-status -z
+    let mut status_list: Vec<(String, String, Option<String>)> = Vec::new();
+    let toks: Vec<&[u8]> = ns_out.stdout.split(|b| *b == 0).collect();
+    let mut i = 0;
+    while i < toks.len() {
+        let code = String::from_utf8_lossy(toks[i]).to_string();
+        if code.is_empty() {
+            i += 1;
+            continue;
+        }
+        let first = code.chars().next().unwrap_or('M').to_string();
+        if (first == "R" || first == "C") && i + 2 < toks.len() {
+            let old_p = String::from_utf8_lossy(toks[i + 1]).to_string();
+            let new_p = String::from_utf8_lossy(toks[i + 2]).to_string();
+            status_list.push((first, new_p, Some(old_p)));
+            i += 3;
+        } else if i + 1 < toks.len() {
+            let p = String::from_utf8_lossy(toks[i + 1]).to_string();
+            status_list.push((first, p, None));
+            i += 2;
+        } else {
+            break;
+        }
+    }
+
+    // Parse --numstat -z: "<add>\t<del>\t<path>\0" or for rename "<add>\t<del>\t\0<old>\0<new>\0"
+    let mut num_map: std::collections::HashMap<String, (Option<u64>, Option<u64>, bool)> =
+        std::collections::HashMap::new();
+    let ntoks: Vec<&[u8]> = num_out.stdout.split(|b| *b == 0).collect();
+    let mut j = 0;
+    while j < ntoks.len() {
+        let rec = String::from_utf8_lossy(ntoks[j]);
+        if rec.is_empty() {
+            j += 1;
+            continue;
+        }
+        let parts: Vec<&str> = rec.splitn(3, '\t').collect();
+        if parts.len() == 3 {
+            let binary = parts[0] == "-" || parts[1] == "-";
+            let add = if binary { None } else { parts[0].parse::<u64>().ok() };
+            let del = if binary { None } else { parts[1].parse::<u64>().ok() };
+            if parts[2].is_empty() && j + 2 < ntoks.len() {
+                let new_p = String::from_utf8_lossy(ntoks[j + 2]).to_string();
+                num_map.insert(new_p, (add, del, binary));
+                j += 3;
+            } else {
+                num_map.insert(parts[2].to_string(), (add, del, binary));
+                j += 1;
+            }
+        } else {
+            j += 1;
+        }
+    }
+
+    let mut out = Vec::with_capacity(status_list.len());
+    for (status, path, old_path) in status_list {
+        let (add, del, binary) = num_map.get(&path).copied().unwrap_or((Some(0), Some(0), false));
+        out.push(json!({
+            "path": path,
+            "old_path": old_path,
+            "status": status,
+            "additions": add,
+            "deletions": del,
+            "binary": binary,
+        }));
+    }
+    Ok(out)
 }
 
 pub async fn commit_json(git_bin: &str, bare: &Path, sha_in: &str) -> ApiResult<Value> {
@@ -424,16 +545,17 @@ pub async fn commit_json(git_bin: &str, bare: &Path, sha_in: &str) -> ApiResult<
     let meta_text = String::from_utf8_lossy(&meta_out).trim().to_string();
     let f: Vec<&str> = meta_text.split('\x1f').collect();
     let get = |i: usize| f.get(i).copied().unwrap_or("").to_string();
+    let files = diff_files_json(git_bin, bare, &["--root", "-m", "--first-parent", &sha]).await?;
     let stat_out = exec(
         git_bin,
-        &bare_args(bare, &["diff-tree", "--no-commit-id", "--root", "-r", "--stat", &sha]),
+        &bare_args(bare, &["diff-tree", "--no-commit-id", "--root", "-m", "--first-parent", "-r", "--stat", &sha]),
         256 * 1024,
         60,
     )
     .await?;
     let patch_out = exec(
         git_bin,
-        &bare_args(bare, &["diff-tree", "--no-commit-id", "--root", "-r", "-p", &sha]),
+        &bare_args(bare, &["diff-tree", "--no-commit-id", "--root", "-m", "--first-parent", "-r", "-p", &sha]),
         1024 * 1024,
         60,
     )
@@ -447,6 +569,7 @@ pub async fn commit_json(git_bin: &str, bare: &Path, sha_in: &str) -> ApiResult<
         "date": get(5),
         "subject": get(6),
         "body": get(7).trim_end().to_string(),
+        "files": files,
         "stat": String::from_utf8_lossy(&stat_out.stdout).to_string(),
         "stat_truncated": stat_out.truncated,
         "patch": String::from_utf8_lossy(&patch_out.stdout).to_string(),
@@ -455,54 +578,6 @@ pub async fn commit_json(git_bin: &str, bare: &Path, sha_in: &str) -> ApiResult<
 }
 
 pub async fn refs_json(git_bin: &str, bare: &Path) -> ApiResult<Value> {
-    let mut branches = Vec::new();
-    let b_out = exec(
-        git_bin,
-        &bare_args(
-            bare,
-            &[
-                "for-each-ref",
-                "--sort=-committerdate",
-                "--format=%(refname:short)%09%(objectname)%09%(objectname:short)%09%(committerdate:iso8601)",
-                "refs/heads/",
-            ],
-        ),
-        4 * 1024 * 1024,
-        30,
-    )
-    .await?;
-    for line in String::from_utf8_lossy(&b_out.stdout).lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() >= 4 {
-            branches.push(json!({
-                "name": f[0], "sha": f[1], "short": f[2], "date": f[3],
-            }));
-        }
-    }
-    let mut tags = Vec::new();
-    let t_out = exec(
-        git_bin,
-        &bare_args(
-            bare,
-            &[
-                "for-each-ref",
-                "--sort=-creatordate",
-                "--format=%(refname:short)%09%(objectname)%09%(objectname:short)%09%(creatordate:iso8601)",
-                "refs/tags/",
-            ],
-        ),
-        4 * 1024 * 1024,
-        30,
-    )
-    .await?;
-    for line in String::from_utf8_lossy(&t_out.stdout).lines() {
-        let f: Vec<&str> = line.split('\t').collect();
-        if f.len() >= 4 {
-            tags.push(json!({
-                "name": f[0], "sha": f[1], "short": f[2], "date": f[3],
-            }));
-        }
-    }
     let head_out = exec(
         git_bin,
         &bare_args(bare, &["symbolic-ref", "--short", "-q", "HEAD"]),
@@ -512,13 +587,140 @@ pub async fn refs_json(git_bin: &str, bare: &Path) -> ApiResult<Value> {
     .await?;
     let mut default_branch =
         String::from_utf8_lossy(&head_out.stdout).trim().to_string();
+
+    let b_out = exec(
+        git_bin,
+        &bare_args(
+            bare,
+            &[
+                "for-each-ref",
+                "--sort=-committerdate",
+                "--format=%(refname:short)%1f%(objectname)%1f%(objectname:short)%1f%(committerdate:iso8601)%1f%(authorname)%1f%(subject)%1e",
+                "refs/heads/",
+            ],
+        ),
+        4 * 1024 * 1024,
+        30,
+    )
+    .await?;
+
+    let mut raw_branches: Vec<(String, String, String, String, String, String)> = Vec::new();
+    for rec in String::from_utf8_lossy(&b_out.stdout).split('\x1e') {
+        let rec = rec.trim_start_matches('\n');
+        if rec.trim().is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = rec.split('\x1f').collect();
+        if f.len() >= 6 {
+            raw_branches.push((
+                f[0].to_string(),
+                f[1].to_string(),
+                f[2].to_string(),
+                f[3].to_string(),
+                f[4].to_string(),
+                f[5].to_string(),
+            ));
+        }
+    }
+
     if default_branch.is_empty() {
-        if let Some(b) = branches.first() {
-            default_branch = b["name"].as_str().unwrap_or("main").to_string();
+        if let Some(first) = raw_branches.first() {
+            default_branch = first.0.clone();
         } else {
             default_branch = "main".to_string();
         }
     }
+
+    let default_sha = raw_branches
+        .iter()
+        .find(|b| b.0 == default_branch)
+        .map(|b| b.1.clone());
+
+    let mut branches = Vec::with_capacity(raw_branches.len());
+    for (idx, (name, sha, short, date, author, subject)) in raw_branches.into_iter().enumerate() {
+        let is_default = name == default_branch;
+        let (ahead, behind) = if is_default {
+            (Some(0u64), Some(0u64))
+        } else if idx < 100 {
+            if let Some(ref dsha) = default_sha {
+                let ab = exec(
+                    git_bin,
+                    &bare_args(bare, &["rev-list", "--left-right", "--count", &format!("{dsha}...{sha}")]),
+                    1024,
+                    15,
+                )
+                .await?;
+                if ab.success {
+                    let s = String::from_utf8_lossy(&ab.stdout);
+                    let mut it = s.split_whitespace();
+                    let beh = it.next().and_then(|x| x.parse::<u64>().ok());
+                    let ahd = it.next().and_then(|x| x.parse::<u64>().ok());
+                    (ahd, beh)
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        branches.push(json!({
+            "name": name,
+            "sha": sha,
+            "short": short,
+            "date": date,
+            "author": author,
+            "subject": subject,
+            "ahead": ahead,
+            "behind": behind,
+            "is_default": is_default,
+        }));
+    }
+
+    let mut tags = Vec::new();
+    let t_out = exec(
+        git_bin,
+        &bare_args(
+            bare,
+            &[
+                "for-each-ref",
+                "--sort=-creatordate",
+                "--format=%(refname:short)%1f%(objecttype)%1f%(objectname)%1f%(*objectname)%1f%(objectname:short)%1f%(*objectname:short)%1f%(creatordate:iso8601)%1f%(contents:subject)%1f%(contents)%1e",
+                "refs/tags/",
+            ],
+        ),
+        4 * 1024 * 1024,
+        30,
+    )
+    .await?;
+    for rec in String::from_utf8_lossy(&t_out.stdout).split('\x1e') {
+        let rec = rec.trim_start_matches('\n');
+        if rec.trim().is_empty() {
+            continue;
+        }
+        let f: Vec<&str> = rec.split('\x1f').collect();
+        if f.len() >= 8 {
+            let annotated = f[1] == "tag";
+            let sha = if annotated && !f[3].is_empty() { f[3] } else { f[2] };
+            let short = if annotated && !f[5].is_empty() { f[5] } else { f[4] };
+            let msg = if annotated {
+                f.get(8).copied().unwrap_or("").trim().to_string()
+            } else {
+                String::new()
+            };
+            tags.push(json!({
+                "name": f[0],
+                "sha": sha,
+                "short": short,
+                "date": f[6],
+                "subject": f[7],
+                "annotated": annotated,
+                "message": msg,
+            }));
+        }
+    }
+
     let mut head_commit = Value::Null;
     if let Ok(sha) = resolve_commit(git_bin, bare, "HEAD").await {
         let log_out = exec(
@@ -1222,4 +1424,1238 @@ pub async fn prune_packed(git_bin: &str, bare: &Path) {
             tracing::warn!(stderr = %o.stderr.trim(), "git prune-packed failed (continuing)");
         }
     }
+}
+
+
+// ------------------------------------------------------ v0.2 read operations
+
+async fn exec_ext(
+    git_bin: &str,
+    args: &[String],
+    envs: &[(&str, &str)],
+    stdin_bytes: Option<&[u8]>,
+    cap: usize,
+    timeout_secs: u64,
+) -> ApiResult<ExecOut> {
+    use tokio::io::AsyncWriteExt;
+    let mut cmd = Command::new(git_bin);
+    cmd.args(args)
+        .stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    for (k, v) in envs {
+        cmd.env(k, v);
+    }
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("cannot run {git_bin}: {e}")))?;
+    if let Some(data) = stdin_bytes {
+        let mut sin = child.stdin.take().expect("piped");
+        let owned = data.to_vec();
+        tokio::spawn(async move {
+            let _ = sin.write_all(&owned).await;
+            let _ = sin.shutdown().await;
+        });
+    }
+    let mut out_pipe = child.stdout.take().expect("piped");
+    let mut err_pipe = child.stderr.take().expect("piped");
+    let err_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        let mut chunk = vec![0u8; 8192];
+        loop {
+            match err_pipe.read(&mut chunk).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if buf.len() < 65536 {
+                        buf.extend_from_slice(&chunk[..n.min(65536 - buf.len())]);
+                    }
+                }
+            }
+        }
+        buf
+    });
+    let wait_fut = async move {
+        let mut buf = Vec::new();
+        let mut truncated = false;
+        let mut chunk = vec![0u8; 65536];
+        loop {
+            match out_pipe.read(&mut chunk).await {
+                Ok(0) => break,
+                Ok(n) => {
+                    if buf.len() + n > cap {
+                        let keep = cap.saturating_sub(buf.len());
+                        buf.extend_from_slice(&chunk[..keep]);
+                        truncated = true;
+                        break;
+                    }
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                Err(_) => break,
+            }
+        }
+        (buf, truncated)
+    };
+    let (out, truncated) = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        wait_fut,
+    )
+    .await
+    {
+        Ok(v) => v,
+        Err(_) => {
+            let _ = child.kill().await;
+            return Err(ApiError::internal("git command timed out"));
+        }
+    };
+    if truncated {
+        let _ = child.kill().await;
+    }
+    let status = child.wait().await.ok();
+    let err_bytes = err_task.await.unwrap_or_default();
+    Ok(ExecOut {
+        success: status.map(|s| s.success()).unwrap_or(false) && !truncated,
+        stdout: out,
+        stderr: String::from_utf8_lossy(&err_bytes).to_string(),
+        truncated,
+    })
+}
+
+pub async fn blame_json(
+    git_bin: &str,
+    bare: &Path,
+    rev: &str,
+    path: &str,
+) -> ApiResult<Value> {
+    let sha = resolve_commit(git_bin, bare, rev).await?;
+    let path = normalize_rel_path(path)?;
+    if path.is_empty() {
+        return Err(ApiError::bad_path("path required"));
+    }
+    let out = exec(
+        git_bin,
+        &bare_args(bare, &["blame", "--porcelain", &sha, "--", &path]),
+        16 * 1024 * 1024,
+        60,
+    )
+    .await?;
+    if !out.success {
+        return Err(ApiError::not_found(&path));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut commits: std::collections::HashMap<String, Value> = std::collections::HashMap::new();
+    let mut hunks: Vec<Value> = Vec::new();
+    let mut cur_sha = String::new();
+    let mut cur_author = String::new();
+    let mut cur_email = String::new();
+    let mut cur_time: i64 = 0;
+    let mut cur_summary = String::new();
+    let mut last_hunk: Option<(String, usize, usize)> = None;
+
+    for line in text.lines() {
+        if line.starts_with('\t') {
+            // Content line finishes this blame entry.
+            if !cur_sha.is_empty() && !commits.contains_key(&cur_sha) {
+                let dt = chrono::DateTime::from_timestamp(cur_time, 0)
+                    .map(|d| d.to_rfc3339())
+                    .unwrap_or_default();
+                let short: String = cur_sha.chars().take(7).collect();
+                commits.insert(
+                    cur_sha.clone(),
+                    json!({
+                        "short": short,
+                        "author": cur_author,
+                        "email": cur_email,
+                        "date": dt,
+                        "subject": cur_summary,
+                    }),
+                );
+            }
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("author ") {
+            cur_author = rest.to_string();
+        } else if let Some(rest) = line.strip_prefix("author-mail ") {
+            cur_email = rest.trim_matches(&['<', '>'][..]).to_string();
+        } else if let Some(rest) = line.strip_prefix("author-time ") {
+            cur_time = rest.trim().parse().unwrap_or(0);
+        } else if let Some(rest) = line.strip_prefix("summary ") {
+            cur_summary = rest.to_string();
+        } else {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 && parts[0].len() == 40 && parts[0].chars().all(|c| c.is_ascii_hexdigit()) {
+                let csha = parts[0].to_string();
+                let final_line: usize = parts[2].parse().unwrap_or(0);
+                cur_sha = csha.clone();
+                if final_line > 0 {
+                    match &mut last_hunk {
+                        Some((prev_sha, prev_start, prev_count))
+                            if *prev_sha == csha && *prev_start + *prev_count == final_line =>
+                        {
+                            *prev_count += 1;
+                        }
+                        _ => {
+                            if let Some((ps, st, cnt)) = last_hunk.take() {
+                                hunks.push(json!({ "sha": ps, "start": st, "count": cnt }));
+                            }
+                            last_hunk = Some((csha, final_line, 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some((ps, st, cnt)) = last_hunk {
+        hunks.push(json!({ "sha": ps, "start": st, "count": cnt }));
+    }
+
+    Ok(json!({
+        "commit": sha,
+        "path": path,
+        "hunks": hunks,
+        "commits": commits,
+    }))
+}
+
+pub async fn compare_json(
+    git_bin: &str,
+    bare: &Path,
+    base: &str,
+    head: &str,
+) -> ApiResult<Value> {
+    let base_sha = resolve_commit(git_bin, bare, base).await?;
+    let head_sha = resolve_commit(git_bin, bare, head).await?;
+
+    let mb_out = exec(
+        git_bin,
+        &bare_args(bare, &["merge-base", &base_sha, &head_sha]),
+        1024,
+        30,
+    )
+    .await?;
+    let merge_base = if mb_out.success {
+        String::from_utf8_lossy(&mb_out.stdout).trim().to_string()
+    } else {
+        base_sha.clone()
+    };
+
+    let ab_out = exec(
+        git_bin,
+        &bare_args(
+            bare,
+            &["rev-list", "--left-right", "--count", &format!("{base_sha}...{head_sha}")],
+        ),
+        1024,
+        30,
+    )
+    .await?;
+    let (behind, ahead) = if ab_out.success {
+        let s = String::from_utf8_lossy(&ab_out.stdout);
+        let mut it = s.split_whitespace();
+        let b = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        let a = it.next().and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
+        (b, a)
+    } else {
+        (0, 0)
+    };
+
+    let log_out = exec(
+        git_bin,
+        &bare_args(
+            bare,
+            &["log", LOG_FMT, "-n250", &format!("{base_sha}..{head_sha}")],
+        ),
+        8 * 1024 * 1024,
+        30,
+    )
+    .await?;
+    let commits = parse_log_records(&String::from_utf8_lossy(&log_out.stdout));
+
+    let files = diff_files_json(git_bin, bare, &["__DIFF__", &merge_base, &head_sha]).await?;
+    let patch_out = exec(
+        git_bin,
+        &bare_args(bare, &["diff", "-M", &merge_base, &head_sha]),
+        1024 * 1024,
+        60,
+    )
+    .await?;
+
+    let (mergeable, conflicts) = check_merge_tree(git_bin, bare, &base_sha, &head_sha).await?;
+
+    Ok(json!({
+        "base": base,
+        "head": head,
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "merge_base": merge_base,
+        "ahead": ahead,
+        "behind": behind,
+        "commits": commits,
+        "files": files,
+        "patch": String::from_utf8_lossy(&patch_out.stdout).to_string(),
+        "patch_truncated": patch_out.truncated,
+        "mergeable": mergeable,
+        "conflicts": conflicts,
+    }))
+}
+
+async fn check_merge_tree(
+    git_bin: &str,
+    bare: &Path,
+    base_sha: &str,
+    head_sha: &str,
+) -> ApiResult<(bool, Vec<String>)> {
+    let mt = exec(
+        git_bin,
+        &bare_args(
+            bare,
+            &[
+                "merge-tree",
+                "--write-tree",
+                "--name-only",
+                "--no-messages",
+                base_sha,
+                head_sha,
+            ],
+        ),
+        1024 * 1024,
+        60,
+    )
+    .await?;
+    if mt.success {
+        Ok((true, Vec::new()))
+    } else {
+        // First line is tree OID, subsequent non-empty lines are conflicted paths.
+        let conflicts: Vec<String> = String::from_utf8_lossy(&mt.stdout)
+            .lines()
+            .skip(1)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .collect();
+        Ok((false, conflicts))
+    }
+}
+
+pub async fn resolve_rev_json(git_bin: &str, bare: &Path, rev: &str) -> ApiResult<Value> {
+    let sha = resolve_commit(git_bin, bare, rev).await?;
+    let b_chk = exec(
+        git_bin,
+        &bare_args(bare, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{rev}")]),
+        256,
+        15,
+    )
+    .await?;
+    let kind = if b_chk.success {
+        "branch"
+    } else {
+        let t_chk = exec(
+            git_bin,
+            &bare_args(bare, &["show-ref", "--verify", "--quiet", &format!("refs/tags/{rev}")]),
+            256,
+            15,
+        )
+        .await?;
+        if t_chk.success { "tag" } else { "commit" }
+    };
+    Ok(json!({ "rev": rev, "sha": sha, "kind": kind }))
+}
+
+pub async fn files_json(git_bin: &str, bare: &Path, rev: &str) -> ApiResult<Value> {
+    let sha = resolve_commit(git_bin, bare, rev).await?;
+    let out = exec(
+        git_bin,
+        &bare_args(bare, &["ls-tree", "-r", "--name-only", "-z", &sha]),
+        32 * 1024 * 1024,
+        30,
+    )
+    .await?;
+    const CAP: usize = 50_000;
+    let mut files = Vec::new();
+    let mut truncated = out.truncated;
+    for rec in out.stdout.split(|b| *b == 0) {
+        if rec.is_empty() {
+            continue;
+        }
+        if files.len() >= CAP {
+            truncated = true;
+            break;
+        }
+        files.push(String::from_utf8_lossy(rec).to_string());
+    }
+    Ok(json!({ "commit": sha, "files": files, "truncated": truncated }))
+}
+
+pub async fn archive_stream(
+    git_bin: &str,
+    bare: &Path,
+    repo: &str,
+    rev: &str,
+    format: &str,
+) -> ApiResult<(String, &'static str, axum::body::Body)> {
+    let sha = resolve_commit(git_bin, bare, rev).await?;
+    let (fmt_arg, ext, ctype) = match format {
+        "tar.gz" | "tgz" => ("tar.gz", "tar.gz", "application/gzip"),
+        "zip" | "" => ("zip", "zip", "application/zip"),
+        _ => return Err(ApiError::bad_request("INVALID_FORMAT", "format must be zip or tar.gz")),
+    };
+    let safe_ref: String = rev
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '-' })
+        .collect();
+    let filename = format!("{repo}-{safe_ref}.{ext}");
+    let prefix = format!("{repo}-{safe_ref}/");
+
+    let mut child = Command::new(git_bin)
+        .args([
+            "--git-dir",
+            &bare.to_string_lossy(),
+            "archive",
+            &format!("--format={fmt_arg}"),
+            &format!("--prefix={prefix}"),
+            &sha,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| ApiError::internal(format!("cannot spawn git archive: {e}")))?;
+    let stdout = child.stdout.take().expect("piped");
+    tokio::spawn(async move {
+        let _ = child.wait().await;
+    });
+    Ok((filename, ctype, axum::body::Body::from_stream(ReaderStream::new(stdout))))
+}
+
+pub async fn search_json(
+    git_bin: &str,
+    bare: &Path,
+    rev: &str,
+    q: &str,
+    regex: bool,
+    case_sensitive: bool,
+    path_filter: Option<&str>,
+) -> ApiResult<Value> {
+    let q = q.trim();
+    if q.is_empty() {
+        return Err(ApiError::bad_request("INVALID_QUERY", "search query must not be empty"));
+    }
+    let sha = resolve_commit(git_bin, bare, rev).await?;
+    let mut args = bare_args(bare, &["grep", "-n", "-I", "-z"]);
+    if !regex {
+        args.push("-F".to_string());
+    } else {
+        args.push("-E".to_string());
+    }
+    if !case_sensitive {
+        args.push("-i".to_string());
+    }
+    args.push("-e".to_string());
+    args.push(q.to_string());
+    args.push(sha.clone());
+    if let Some(pf) = path_filter.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = normalize_rel_path(pf)?;
+        if !clean.is_empty() {
+            args.push("--".to_string());
+            args.push(clean);
+        }
+    }
+
+    let out = exec(git_bin, &args, 8 * 1024 * 1024, 30).await?;
+    let mut by_file: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut file_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut total = 0usize;
+    let mut truncated = out.truncated;
+    const MAX_TOTAL: usize = 1000;
+    const MAX_PER_FILE: usize = 200;
+
+    for line in out.stdout.split(|b| *b == b'\n') {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(3, |b| *b == 0);
+        let Some(first) = parts.next() else { continue };
+        let Some(ln_b) = parts.next() else { continue };
+        let Some(txt_b) = parts.next() else { continue };
+        let first_s = String::from_utf8_lossy(first);
+        let path = first_s
+            .split_once(':')
+            .map(|(_, p)| p)
+            .unwrap_or(&first_s)
+            .to_string();
+        let line_no: usize = String::from_utf8_lossy(ln_b).trim().parse().unwrap_or(0);
+        if line_no == 0 {
+            continue;
+        }
+        total += 1;
+        if total > MAX_TOTAL {
+            truncated = true;
+            continue;
+        }
+        let idx = *file_idx.entry(path.clone()).or_insert_with(|| {
+            by_file.push((path.clone(), Vec::new()));
+            by_file.len() - 1
+        });
+        if by_file[idx].1.len() < MAX_PER_FILE {
+            let text: String = String::from_utf8_lossy(txt_b).chars().take(400).collect();
+            by_file[idx].1.push(json!({ "line": line_no, "text": text }));
+        } else {
+            truncated = true;
+        }
+    }
+
+    let results: Vec<Value> = by_file
+        .into_iter()
+        .map(|(path, matches)| json!({ "path": path, "matches": matches }))
+        .collect();
+
+    Ok(json!({
+        "commit": sha,
+        "query": q,
+        "results": results,
+        "total": total,
+        "truncated": truncated,
+    }))
+}
+
+// ------------------------------------------------------ v0.2 write plumbing
+
+pub async fn create_branch(
+    git_bin: &str,
+    bare: &Path,
+    name: &str,
+    from: &str,
+) -> ApiResult<String> {
+    if !valid_refname(name) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {name}")));
+    }
+    let full = format!("refs/heads/{name}");
+    let exists = exec(
+        git_bin,
+        &bare_args(bare, &["show-ref", "--verify", "--quiet", &full]),
+        256,
+        15,
+    )
+    .await?;
+    if exists.success {
+        return Err(ApiError::conflict("BRANCH_EXISTS", format!("branch {name} already exists")));
+    }
+    let sha = resolve_commit(git_bin, bare, from).await?;
+    let zeros = "0".repeat(40);
+    git_ok(git_bin, &bare_args(bare, &["update-ref", &full, &sha, &zeros])).await?;
+    Ok(sha)
+}
+
+pub async fn delete_branch(
+    git_bin: &str,
+    bare: &Path,
+    name: &str,
+    default_branch: &str,
+) -> ApiResult<()> {
+    if !valid_refname(name) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {name}")));
+    }
+    if name == default_branch {
+        return Err(ApiError::bad_request(
+            "PROTECTED_BRANCH",
+            format!("cannot delete default branch {default_branch}"),
+        ));
+    }
+    let full = format!("refs/heads/{name}");
+    let cur = exec(
+        git_bin,
+        &bare_args(bare, &["rev-parse", "--verify", "--quiet", &full]),
+        256,
+        15,
+    )
+    .await?;
+    if !cur.success {
+        return Err(ApiError::not_found(&format!("branch {name}")));
+    }
+    let old = String::from_utf8_lossy(&cur.stdout).trim().to_string();
+    git_ok(git_bin, &bare_args(bare, &["update-ref", "-d", &full, &old])).await?;
+    Ok(())
+}
+
+pub async fn create_tag(
+    git_bin: &str,
+    bare: &Path,
+    name: &str,
+    target: &str,
+    message: Option<&str>,
+    author_name: &str,
+    author_email: &str,
+) -> ApiResult<String> {
+    if !valid_refname(name) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid tag: {name}")));
+    }
+    let full = format!("refs/tags/{name}");
+    let exists = exec(
+        git_bin,
+        &bare_args(bare, &["show-ref", "--verify", "--quiet", &full]),
+        256,
+        15,
+    )
+    .await?;
+    if exists.success {
+        return Err(ApiError::conflict("TAG_EXISTS", format!("tag {name} already exists")));
+    }
+    let sha = resolve_commit(git_bin, bare, target).await?;
+    let msg = message.map(str::trim).unwrap_or("");
+    if msg.is_empty() {
+        let zeros = "0".repeat(40);
+        git_ok(git_bin, &bare_args(bare, &["update-ref", &full, &sha, &zeros])).await?;
+    } else {
+        validate_author(author_name, author_email)?;
+        let out = exec_ext(
+            git_bin,
+            &bare_args(bare, &["tag", "-a", name, "-m", msg, &sha]),
+            &[
+                ("GIT_COMMITTER_NAME", author_name),
+                ("GIT_COMMITTER_EMAIL", author_email),
+            ],
+            None,
+            4096,
+            30,
+        )
+        .await?;
+        if !out.success {
+            return Err(ApiError::internal(format!(
+                "git tag failed: {}",
+                out.stderr.trim()
+            )));
+        }
+    }
+    Ok(sha)
+}
+
+pub async fn delete_tag(git_bin: &str, bare: &Path, name: &str) -> ApiResult<()> {
+    if !valid_refname(name) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid tag: {name}")));
+    }
+    let full = format!("refs/tags/{name}");
+    let cur = exec(
+        git_bin,
+        &bare_args(bare, &["rev-parse", "--verify", "--quiet", &full]),
+        256,
+        15,
+    )
+    .await?;
+    if !cur.success {
+        return Err(ApiError::not_found(&format!("tag {name}")));
+    }
+    let old = String::from_utf8_lossy(&cur.stdout).trim().to_string();
+    git_ok(git_bin, &bare_args(bare, &["update-ref", "-d", &full, &old])).await?;
+    Ok(())
+}
+
+pub async fn set_default_branch(git_bin: &str, bare: &Path, branch: &str) -> ApiResult<()> {
+    if !valid_refname(branch) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {branch}")));
+    }
+    let full = format!("refs/heads/{branch}");
+    let exists = exec(
+        git_bin,
+        &bare_args(bare, &["show-ref", "--verify", "--quiet", &full]),
+        256,
+        15,
+    )
+    .await?;
+    if !exists.success {
+        return Err(ApiError::not_found(&format!("branch {branch}")));
+    }
+    git_ok(git_bin, &bare_args(bare, &["symbolic-ref", "HEAD", &full])).await?;
+    Ok(())
+}
+
+pub struct PutContentOpts {
+    pub branch: String,
+    pub path: String,
+    pub content: String,
+    pub message: String,
+    pub author_name: String,
+    pub author_email: String,
+    pub base_oid: Option<String>,
+    pub new_branch: Option<String>,
+}
+
+pub async fn put_content(
+    git_bin: &str,
+    cache_root: &Path,
+    bare: &Path,
+    opts: &PutContentOpts,
+) -> ApiResult<(String, String, String)> {
+    if !valid_refname(&opts.branch) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {}", opts.branch)));
+    }
+    if let Some(ref nb) = opts.new_branch {
+        if !valid_refname(nb) {
+            return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {nb}")));
+        }
+        let exists = exec(
+            git_bin,
+            &bare_args(bare, &["show-ref", "--verify", "--quiet", &format!("refs/heads/{nb}")]),
+            256,
+            15,
+        )
+        .await?;
+        if exists.success {
+            return Err(ApiError::conflict("BRANCH_EXISTS", format!("branch {nb} already exists")));
+        }
+    }
+    let path = normalize_rel_path(&opts.path)?;
+    if path.is_empty() {
+        return Err(ApiError::bad_path("path required"));
+    }
+    validate_author(&opts.author_name, &opts.author_email)?;
+    let msg = opts.message.trim();
+    if msg.is_empty() || msg.len() > 10_000 {
+        return Err(ApiError::bad_request("INVALID_MESSAGE", "invalid commit message"));
+    }
+
+    let parent_ref = format!("refs/heads/{}", opts.branch);
+    let parent_out = exec(
+        git_bin,
+        &bare_args(bare, &["rev-parse", "--verify", "--quiet", &parent_ref]),
+        256,
+        15,
+    )
+    .await?;
+    let parent_sha = if parent_out.success {
+        Some(String::from_utf8_lossy(&parent_out.stdout).trim().to_string())
+    } else {
+        None
+    };
+
+    // Check base_oid CAS and preserve file mode if editing existing file.
+    let mut mode = "100644".to_string();
+    if let Some(ref psha) = parent_sha {
+        let ls = exec(
+            git_bin,
+            &bare_args(bare, &["ls-tree", psha, "--", &path]),
+            4096,
+            15,
+        )
+        .await?;
+        let ls_text = String::from_utf8_lossy(&ls.stdout);
+        let cur_line = ls_text.lines().next();
+        if let Some(line) = cur_line {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 {
+                if parts[1] == "blob" {
+                    mode = parts[0].to_string();
+                    if let Some(ref want) = opts.base_oid {
+                        if !want.is_empty() && parts[2] != want {
+                            return Err(ApiError::conflict(
+                                "STALE_FILE",
+                                "file changed since you opened it",
+                            ));
+                        }
+                    }
+                }
+            }
+        } else if let Some(ref want) = opts.base_oid {
+            if !want.is_empty() {
+                return Err(ApiError::conflict(
+                    "STALE_FILE",
+                    "file was removed since you opened it",
+                ));
+            }
+        }
+    }
+
+    let hash_out = exec_ext(
+        git_bin,
+        &bare_args(bare, &["hash-object", "-w", "--stdin"]),
+        &[],
+        Some(opts.content.as_bytes()),
+        1024,
+        30,
+    )
+    .await?;
+    if !hash_out.success {
+        return Err(ApiError::internal(format!(
+            "git hash-object failed: {}",
+            hash_out.stderr.trim()
+        )));
+    }
+    let blob_oid = String::from_utf8_lossy(&hash_out.stdout).trim().to_string();
+
+    let idx_dir = cache_root.join(".idx");
+    tokio::fs::create_dir_all(&idx_dir).await?;
+    let idx_file = idx_dir.join(format!("idx-{}", rand_suffix()));
+    let idx_str = idx_file.to_string_lossy().to_string();
+
+    let res = async {
+        let idx_env = [("GIT_INDEX_FILE", idx_str.as_str())];
+        if let Some(ref psha) = parent_sha {
+            let rt = exec_ext(
+                git_bin,
+                &bare_args(bare, &["read-tree", psha]),
+                &idx_env,
+                None,
+                4096,
+                30,
+            )
+            .await?;
+            if !rt.success {
+                return Err(ApiError::internal(format!("read-tree failed: {}", rt.stderr.trim())));
+            }
+        }
+        let ui = exec_ext(
+            git_bin,
+            &bare_args(
+                bare,
+                &["update-index", "--add", "--cacheinfo", &format!("{mode},{blob_oid},{path}")],
+            ),
+            &idx_env,
+            None,
+            4096,
+            30,
+        )
+        .await?;
+        if !ui.success {
+            return Err(ApiError::internal(format!("update-index failed: {}", ui.stderr.trim())));
+        }
+        let wt = exec_ext(
+            git_bin,
+            &bare_args(bare, &["write-tree"]),
+            &idx_env,
+            None,
+            1024,
+            30,
+        )
+        .await?;
+        if !wt.success {
+            return Err(ApiError::internal(format!("write-tree failed: {}", wt.stderr.trim())));
+        }
+        let tree_sha = String::from_utf8_lossy(&wt.stdout).trim().to_string();
+
+        let mut ct_args = bare_args(bare, &["commit-tree", &tree_sha]);
+        if let Some(ref psha) = parent_sha {
+            ct_args.push("-p".to_string());
+            ct_args.push(psha.clone());
+        }
+        let ct = exec_ext(
+            git_bin,
+            &ct_args,
+            &[
+                ("GIT_AUTHOR_NAME", opts.author_name.as_str()),
+                ("GIT_AUTHOR_EMAIL", opts.author_email.as_str()),
+                ("GIT_COMMITTER_NAME", opts.author_name.as_str()),
+                ("GIT_COMMITTER_EMAIL", opts.author_email.as_str()),
+            ],
+            Some(msg.as_bytes()),
+            1024,
+            30,
+        )
+        .await?;
+        if !ct.success {
+            return Err(ApiError::internal(format!("commit-tree failed: {}", ct.stderr.trim())));
+        }
+        let new_commit = String::from_utf8_lossy(&ct.stdout).trim().to_string();
+
+        let target_branch = opts.new_branch.as_deref().unwrap_or(&opts.branch);
+        let target_ref = format!("refs/heads/{target_branch}");
+        let old_expected = if opts.new_branch.is_some() {
+            "0".repeat(40)
+        } else {
+            parent_sha.clone().unwrap_or_else(|| "0".repeat(40))
+        };
+        let ur = exec(
+            git_bin,
+            &bare_args(bare, &["update-ref", &target_ref, &new_commit, &old_expected]),
+            4096,
+            30,
+        )
+        .await?;
+        if !ur.success {
+            return Err(ApiError::conflict(
+                "STALE_FILE",
+                format!("branch updated concurrently: {}", ur.stderr.trim()),
+            ));
+        }
+        Ok((new_commit, target_branch.to_string(), blob_oid))
+    }
+    .await;
+
+    let _ = tokio::fs::remove_file(&idx_file).await;
+    res
+}
+
+pub struct DeleteContentOpts {
+    pub branch: String,
+    pub path: String,
+    pub message: String,
+    pub author_name: String,
+    pub author_email: String,
+}
+
+pub async fn delete_content(
+    git_bin: &str,
+    cache_root: &Path,
+    bare: &Path,
+    opts: &DeleteContentOpts,
+) -> ApiResult<String> {
+    if !valid_refname(&opts.branch) {
+        return Err(ApiError::bad_request("INVALID_REF", format!("invalid branch: {}", opts.branch)));
+    }
+    let path = normalize_rel_path(&opts.path)?;
+    if path.is_empty() {
+        return Err(ApiError::bad_path("path required"));
+    }
+    validate_author(&opts.author_name, &opts.author_email)?;
+    let msg = opts.message.trim();
+    if msg.is_empty() || msg.len() > 10_000 {
+        return Err(ApiError::bad_request("INVALID_MESSAGE", "invalid commit message"));
+    }
+
+    let target_ref = format!("refs/heads/{}", opts.branch);
+    let parent_out = exec(
+        git_bin,
+        &bare_args(bare, &["rev-parse", "--verify", "--quiet", &target_ref]),
+        256,
+        15,
+    )
+    .await?;
+    if !parent_out.success {
+        return Err(ApiError::not_found(&format!("branch {}", opts.branch)));
+    }
+    let parent_sha = String::from_utf8_lossy(&parent_out.stdout).trim().to_string();
+
+    // Find all blob paths matching exact path or directory prefix.
+    let ls = exec(
+        git_bin,
+        &bare_args(bare, &["ls-tree", "-r", "--name-only", "-z", &parent_sha, "--", &path]),
+        8 * 1024 * 1024,
+        30,
+    )
+    .await?;
+    let to_remove: Vec<String> = ls
+        .stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| String::from_utf8_lossy(s).to_string())
+        .collect();
+    if to_remove.is_empty() {
+        return Err(ApiError::not_found(&path));
+    }
+
+    let idx_dir = cache_root.join(".idx");
+    tokio::fs::create_dir_all(&idx_dir).await?;
+    let idx_file = idx_dir.join(format!("idx-{}", rand_suffix()));
+    let idx_str = idx_file.to_string_lossy().to_string();
+
+    let res = async {
+        let idx_env = [("GIT_INDEX_FILE", idx_str.as_str())];
+        let rt = exec_ext(
+            git_bin,
+            &bare_args(bare, &["read-tree", &parent_sha]),
+            &idx_env,
+            None,
+            4096,
+            30,
+        )
+        .await?;
+        if !rt.success {
+            return Err(ApiError::internal(format!("read-tree failed: {}", rt.stderr.trim())));
+        }
+        let mut rm_input = Vec::new();
+        for p in &to_remove {
+            rm_input.extend_from_slice(b"0 0000000000000000000000000000000000000000\t");
+            rm_input.extend_from_slice(p.as_bytes());
+            rm_input.push(b'\n');
+        }
+        let ui = exec_ext(
+            git_bin,
+            &bare_args(bare, &["update-index", "--index-info"]),
+            &idx_env,
+            Some(&rm_input),
+            4096,
+            30,
+        )
+        .await?;
+        if !ui.success {
+            return Err(ApiError::internal(format!("update-index failed: {}", ui.stderr.trim())));
+        }
+        let wt = exec_ext(
+            git_bin,
+            &bare_args(bare, &["write-tree"]),
+            &idx_env,
+            None,
+            1024,
+            30,
+        )
+        .await?;
+        if !wt.success {
+            return Err(ApiError::internal(format!("write-tree failed: {}", wt.stderr.trim())));
+        }
+        let tree_sha = String::from_utf8_lossy(&wt.stdout).trim().to_string();
+        let ct = exec_ext(
+            git_bin,
+            &bare_args(bare, &["commit-tree", &tree_sha, "-p", &parent_sha]),
+            &[
+                ("GIT_AUTHOR_NAME", opts.author_name.as_str()),
+                ("GIT_AUTHOR_EMAIL", opts.author_email.as_str()),
+                ("GIT_COMMITTER_NAME", opts.author_name.as_str()),
+                ("GIT_COMMITTER_EMAIL", opts.author_email.as_str()),
+            ],
+            Some(msg.as_bytes()),
+            1024,
+            30,
+        )
+        .await?;
+        if !ct.success {
+            return Err(ApiError::internal(format!("commit-tree failed: {}", ct.stderr.trim())));
+        }
+        let new_commit = String::from_utf8_lossy(&ct.stdout).trim().to_string();
+        let ur = exec(
+            git_bin,
+            &bare_args(bare, &["update-ref", &target_ref, &new_commit, &parent_sha]),
+            4096,
+            30,
+        )
+        .await?;
+        if !ur.success {
+            return Err(ApiError::conflict("STALE_FILE", "branch updated concurrently"));
+        }
+        Ok(new_commit)
+    }
+    .await;
+
+    let _ = tokio::fs::remove_file(&idx_file).await;
+    res
+}
+
+pub struct MergeOpts {
+    pub base: String,
+    pub head: String,
+    pub strategy: String,
+    pub message: Option<String>,
+    pub author_name: String,
+    pub author_email: String,
+    pub delete_head: bool,
+    pub default_branch: String,
+}
+
+pub async fn merge_branches(
+    git_bin: &str,
+    bare: &Path,
+    opts: &MergeOpts,
+) -> ApiResult<(String, bool)> {
+    if !valid_refname(&opts.base) || !valid_refname(&opts.head) {
+        return Err(ApiError::bad_request("INVALID_REF", "invalid branch name"));
+    }
+    validate_author(&opts.author_name, &opts.author_email)?;
+    let base_ref = format!("refs/heads/{}", opts.base);
+    let base_out = exec(
+        git_bin,
+        &bare_args(bare, &["rev-parse", "--verify", "--quiet", &base_ref]),
+        256,
+        15,
+    )
+    .await?;
+    if !base_out.success {
+        return Err(ApiError::not_found(&format!("branch {}", opts.base)));
+    }
+    let base_sha = String::from_utf8_lossy(&base_out.stdout).trim().to_string();
+    let head_sha = resolve_commit(git_bin, bare, &opts.head).await?;
+
+    // Check if head is already an ancestor of base.
+    let head_in_base = exec(
+        git_bin,
+        &bare_args(bare, &["merge-base", "--is-ancestor", &head_sha, &base_sha]),
+        256,
+        15,
+    )
+    .await?;
+    if head_in_base.success {
+        return Err(ApiError::conflict("NOTHING_TO_MERGE", "head is already merged into base"));
+    }
+
+    // Check if base is an ancestor of head (fast-forward possible).
+    let base_in_head = exec(
+        git_bin,
+        &bare_args(bare, &["merge-base", "--is-ancestor", &base_sha, &head_sha]),
+        256,
+        15,
+    )
+    .await?;
+    let can_ff = base_in_head.success;
+
+    let (new_commit, fast_forward) = match opts.strategy.as_str() {
+        "ff" => {
+            if !can_ff {
+                return Err(ApiError::conflict(
+                    "NOT_FAST_FORWARD",
+                    "cannot fast-forward: base has diverged from head",
+                ));
+            }
+            git_ok(
+                git_bin,
+                &bare_args(bare, &["update-ref", &base_ref, &head_sha, &base_sha]),
+            )
+            .await?;
+            (head_sha.clone(), true)
+        }
+        "merge" | "" => {
+            if can_ff {
+                git_ok(
+                    git_bin,
+                    &bare_args(bare, &["update-ref", &base_ref, &head_sha, &base_sha]),
+                )
+                .await?;
+                (head_sha.clone(), true)
+            } else {
+                let mt = exec(
+                    git_bin,
+                    &bare_args(
+                        bare,
+                        &[
+                            "merge-tree",
+                            "--write-tree",
+                            "--name-only",
+                            "--no-messages",
+                            &base_sha,
+                            &head_sha,
+                        ],
+                    ),
+                    1024 * 1024,
+                    60,
+                )
+                .await?;
+                if !mt.success {
+                    let conflicts: Vec<String> = String::from_utf8_lossy(&mt.stdout)
+                        .lines()
+                        .skip(1)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string())
+                        .collect();
+                    return Err(ApiError::conflict("MERGE_CONFLICT", "merge has conflicts")
+                        .with_extra("conflicts", json!(conflicts)));
+                }
+                let tree_sha = String::from_utf8_lossy(&mt.stdout)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let default_msg = format!("Merge branch '{}' into {}", opts.head, opts.base);
+                let msg = opts
+                    .message
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&default_msg);
+                let ct = exec_ext(
+                    git_bin,
+                    &bare_args(
+                        bare,
+                        &["commit-tree", &tree_sha, "-p", &base_sha, "-p", &head_sha],
+                    ),
+                    &[
+                        ("GIT_AUTHOR_NAME", opts.author_name.as_str()),
+                        ("GIT_AUTHOR_EMAIL", opts.author_email.as_str()),
+                        ("GIT_COMMITTER_NAME", opts.author_name.as_str()),
+                        ("GIT_COMMITTER_EMAIL", opts.author_email.as_str()),
+                    ],
+                    Some(msg.as_bytes()),
+                    1024,
+                    30,
+                )
+                .await?;
+                if !ct.success {
+                    return Err(ApiError::internal(format!("commit-tree failed: {}", ct.stderr.trim())));
+                }
+                let csha = String::from_utf8_lossy(&ct.stdout).trim().to_string();
+                git_ok(
+                    git_bin,
+                    &bare_args(bare, &["update-ref", &base_ref, &csha, &base_sha]),
+                )
+                .await?;
+                (csha, false)
+            }
+        }
+        "squash" => {
+            let mt = exec(
+                git_bin,
+                &bare_args(
+                    bare,
+                    &[
+                        "merge-tree",
+                        "--write-tree",
+                        "--name-only",
+                        "--no-messages",
+                        &base_sha,
+                        &head_sha,
+                    ],
+                ),
+                1024 * 1024,
+                60,
+            )
+            .await?;
+            if !mt.success {
+                let conflicts: Vec<String> = String::from_utf8_lossy(&mt.stdout)
+                    .lines()
+                    .skip(1)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .collect();
+                return Err(ApiError::conflict("MERGE_CONFLICT", "merge has conflicts")
+                    .with_extra("conflicts", json!(conflicts)));
+            }
+            let tree_sha = String::from_utf8_lossy(&mt.stdout)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let default_msg = format!("Squash merge '{}' into {}", opts.head, opts.base);
+            let msg = opts
+                .message
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_msg);
+            let ct = exec_ext(
+                git_bin,
+                &bare_args(bare, &["commit-tree", &tree_sha, "-p", &base_sha]),
+                &[
+                    ("GIT_AUTHOR_NAME", opts.author_name.as_str()),
+                    ("GIT_AUTHOR_EMAIL", opts.author_email.as_str()),
+                    ("GIT_COMMITTER_NAME", opts.author_name.as_str()),
+                    ("GIT_COMMITTER_EMAIL", opts.author_email.as_str()),
+                ],
+                Some(msg.as_bytes()),
+                1024,
+                30,
+            )
+            .await?;
+            if !ct.success {
+                return Err(ApiError::internal(format!("commit-tree failed: {}", ct.stderr.trim())));
+            }
+            let csha = String::from_utf8_lossy(&ct.stdout).trim().to_string();
+            git_ok(
+                git_bin,
+                &bare_args(bare, &["update-ref", &base_ref, &csha, &base_sha]),
+            )
+            .await?;
+            (csha, false)
+        }
+        other => {
+            return Err(ApiError::bad_request(
+                "INVALID_STRATEGY",
+                format!("unknown merge strategy: {other}"),
+            ));
+        }
+    };
+
+    if opts.delete_head && opts.head != opts.base && opts.head != opts.default_branch {
+        let _ = delete_branch(git_bin, bare, &opts.head, &opts.default_branch).await;
+    }
+
+    Ok((new_commit, fast_forward))
 }

@@ -5,13 +5,14 @@ use std::io;
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 #[derive(Debug)]
 pub struct ApiError {
     pub status: StatusCode,
     pub code: String,
     pub message: String,
+    pub extra: Option<Map<String, Value>>,
 }
 
 impl ApiError {
@@ -20,7 +21,14 @@ impl ApiError {
             status,
             code: code.to_string(),
             message: message.into(),
+            extra: None,
         }
+    }
+    pub fn with_extra(mut self, key: &str, val: Value) -> Self {
+        self.extra
+            .get_or_insert_with(Map::new)
+            .insert(key.to_string(), val);
+        self
     }
     pub fn bad_request(code: &str, message: impl Into<String>) -> Self {
         Self::new(StatusCode::BAD_REQUEST, code, message)
@@ -61,11 +69,15 @@ impl From<io::Error> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            self.status,
-            Json(json!({ "error": self.message, "code": self.code })),
-        )
-            .into_response()
+        let mut obj = Map::new();
+        obj.insert("error".into(), json!(self.message));
+        obj.insert("code".into(), json!(self.code));
+        if let Some(extra) = self.extra {
+            for (k, v) in extra {
+                obj.insert(k, v);
+            }
+        }
+        (self.status, Json(Value::Object(obj))).into_response()
     }
 }
 
