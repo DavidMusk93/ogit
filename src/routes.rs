@@ -1200,19 +1200,19 @@ pub async fn fallback(
     body: Body,
 ) -> Response {
     let full_path = uri.path().to_string();
+    // axum nest() already strips the mount prefix from Uri, while
+    // OriginalUri-style paths retain it — accept only a strip whose
+    // remainder is empty or slash-led. Blindly stripping would eat a
+    // repo named like the mount itself (base /ogit, repo "ogit" ->
+    // nest-stripped "/ogit.git/..." -> ".git/..." -> bogus 404).
     let path = if st.cfg.base_path.is_empty() {
         full_path.clone()
     } else {
-        full_path
-            .strip_prefix(&st.cfg.base_path)
-            .map(|s| {
-                if s.is_empty() {
-                    "/".to_string()
-                } else {
-                    s.to_string()
-                }
-            })
-            .unwrap_or_else(|| full_path.clone())
+        match full_path.strip_prefix(&st.cfg.base_path) {
+            Some("") => "/".to_string(),
+            Some(s) if s.starts_with('/') => s.to_string(),
+            _ => full_path.clone(),
+        }
     };
     let trimmed = path.trim_start_matches('/');
     let mut segs = trimmed.split('/').filter(|s| !s.is_empty());

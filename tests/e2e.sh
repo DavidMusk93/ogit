@@ -110,6 +110,12 @@ git clone --quiet "$OGIT_URL/ogit/demo.git" "$TMP/work3"
 check "work3 has docs" test -f "$TMP/work3/docs/guide.md"
 check "work3 hello has 2 lines" eq "$(wc -l < "$TMP/work3/src/hello.txt")" "2"
 check "ls-remote anonymous public" test "$(git ls-remote "$OGIT_URL/ogit/demo.git" | wc -l | tr -d ' ')" -ge 1
+# Regression: a repo named like the mount point itself ("ogit" under
+# base /ogit) must not be eaten by base-prefix stripping in the
+# git-http fallback (axum nest already strips the mount).
+curl -sf "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \
+  -d '{"name":"ogit","visibility":"public","init_readme":true}' "$OGIT_URL/ogit/api/repos" >/dev/null
+check "ls-remote repo named like base (ogit@ogit)" test "$(git ls-remote "$OGIT_URL/ogit/ogit.git" | wc -l | tr -d ' ')" -ge 1
 
 echo "== API browse"
 TREE=$(curl -sf "$OGIT_URL/ogit/api/repos/demo/tree?ref=main&path=src")
